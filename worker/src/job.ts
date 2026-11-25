@@ -58,6 +58,11 @@ export interface Claim {
   readonly duplicate: boolean;
   /** This vessel's rank in the task's gang, for a gang task. */
   readonly gang?: Gang;
+  /** A recall preempted the task before, so its earlier attempt may have kept its artifacts for this one
+   *  (`ArmadaVessel.kept`): only then does the vessel read R2 for them. */
+  readonly resume?: boolean;
+  /** The inputs its container takes before it starts, in a job that takes them by task (`JobSpec.inputsAt`). */
+  readonly inputs?: readonly Input[];
 }
 
 /** A rank's part in a gang: the vessel of each rank, in rank order, and the attempt's token its relay presents to the
@@ -249,6 +254,9 @@ export class ArmadaJob extends DurableObject<Env> {
 
   /** The tasks whose cache read this object is making now (`answerFromCache`). */
   private readonly looking = new Set<number>();
+
+  /** The runs whose artifacts the job takes (`create`'s `inputs`), once a claim read them. */
+  private inputRuns: readonly Input[] | undefined;
 
   /** The job's status token (`statusToken`), derived once an object: claims made at once all wait on the one. */
   private token: Promise<string> | undefined;
@@ -580,15 +588,21 @@ export class ArmadaJob extends DurableObject<Env> {
   }
 
   /** Where task `index`'s `leaf` file is read from: the cached output, for a task answered from the cache; else the
-   *  files of its kept run, the run its outcome names, or none for a task with no outcome yet. */
-  async fileOf(index: number, leaf: 'output' | 'log' | 'artifacts'): Promise<string | null> {
+   *  files of its kept run, the run its outcome names, or none for a task with no outcome yet. An output its outcome
+   *  carries alone (`Outcome.inline`) is that text; a log its job did not keep (`JobSpec.logs`) is none. */
+  async fileOf(index: number, leaf: 'output' | 'log' | 'artifacts'): Promise<string | { readonly inline: string } | null> {
     const cached = leaf === 'output' ? await this.ctx.storage.get<string>(`cached:${String(index)}`) : undefined;
 
     if (cached !== undefined) return cached;
     const id = (await this.ctx.storage.get<string>('id')) ?? '';
     const [last] = this.sql.exec<{ outcome: string }>(`SELECT outcome FROM events WHERE json_extract(outcome, '$.index') = ? ORDER BY seq DESC LIMIT 1`, index).toArray();
 
-    return last === undefined ? null : runKey(id, index, v.parse(OutcomeSchema, JSON.parse(last.outcome)), leaf);
+    if (last === undefined) return null;
+    const outcome = v.parse(OutcomeSchema, JSON.parse(last.outcome));
+
+    if (leaf === 'output' && outcome.inline === true) return { inline: outcome.value ?? '' };
+
+    return leaf === 'log' && outcome.log === false ? null : runKey(id, index, outcome, leaf);
   }
 
   /** Tasks reserved for a cache read this object is not making: one an earlier start of it was, cut off. They go back
@@ -713,7 +727,9 @@ export class ArmadaJob extends DurableObject<Env> {
       deadlineAt: spec.deadline === null ? null : ((await this.ctx.storage.get<number>('createdAt')) ?? Date.now()) + spec.deadline * 1000,
       cpu: spec.cpu,
       priority: spec.priority,
-      inputs: await this.ctx.storage.get<readonly Input[]>('inputs'),
+      // A job that takes its inputs by task has each claim carry its own (`claimOf`).
+      inputs: spec.inputsAt === 'task' ? [] : await this.ctx.storage.get<readonly Input[]>('inputs'),
+      logs: spec.logs,
     };
 
     try {
@@ -793,6 +809,8 @@ export class ArmadaJob extends DurableObject<Env> {
    *  tasks left wait out a retry's backoff; or null when there is none left for it: the vessel stops once its last
    *  slot is done. A task handed out is a run of it until its vessel says it ended (`Runs`). */
   async claim(name: string, slot = 0): Promise<Claim | { readonly waitMs: number } | null> {
+    // A job's inputs never change once it is made: read once an object, for each claim to name its own (`claimOf`).
+    this.inputRuns ??= (await this.ctx.storage.get<readonly Input[]>('inputs')) ?? [];
     const claimed = await this.next(name, slot);
 
     if (claimed === null || 'waitMs' in claimed) return claimed;
@@ -1061,7 +1079,8 @@ export class ArmadaJob extends DurableObject<Env> {
     const world = gangOf(v.parse(TaskSchema, JSON.parse(item)).item);
     const claim = this.claimOf(spec, env, item, { index, attempt: attempts, duplicate: false });
 
-    return { ...claim, env: { ...claim.env, ARMADA_RANK: String(rank), ARMADA_WORLD: String(world) }, gang };
+    // A gang's ranks start again together, keeping no resume (`ArmadaVessel.kept`).
+    return { ...claim, env: { ...claim.env, ARMADA_RANK: String(rank), ARMADA_WORLD: String(world) }, gang, resume: false };
   }
 
   /** `name`'s membership of gang task `index`, or undefined for a task that is no gang's or a vessel in none. */
@@ -1085,6 +1104,9 @@ export class ArmadaJob extends DurableObject<Env> {
 
   private claimOf(spec: Kept, own: Record<string, string>, stored: string, { index, attempt, duplicate }: Attempt): Claim {
     const task = v.parse(TaskSchema, JSON.parse(stored));
+    const preempted = this.sql.exec<{ preempted: number | null }>('SELECT preempted FROM tasks WHERE idx = ?', index).one().preempted === 1;
+    const named = spec.inputsAt === 'task' ? task.inputs ?? [] : [];
+    const inputs = (this.inputRuns ?? []).filter((run) => named.includes(run.job) || named.includes(`${run.job}/${String(run.index)}`));
 
     const common = {
       ...commandEnv(spec.recipe, own), ARMADA_ITEM: JSON.stringify(task.item) ?? 'null', ARMADA_INDEX: String(index), ARMADA_ATTEMPT: String(attempt),
@@ -1093,7 +1115,7 @@ export class ArmadaJob extends DurableObject<Env> {
 
     const { run } = spec;
     // The names its log masks: the job's secrets, and the deployment's bearer a driver job gets.
-    const claim = { index, attempt, secrets: spec.deployToken ? [...spec.secrets, 'ARMADA_TOKEN'] : spec.secrets, duplicate };
+    const claim = { index, attempt, secrets: spec.deployToken ? [...spec.secrets, 'ARMADA_TOKEN'] : spec.secrets, duplicate, resume: preempted, inputs };
 
     // A pushed task's bundle runs under its runtime; a command task runs its own argv.
     if (run.kind === 'command') return { ...claim, argv: task.argv ?? ['false'], env: common };
@@ -1203,7 +1225,9 @@ export class ArmadaJob extends DurableObject<Env> {
     const id = (await this.ctx.storage.get<string>('id')) ?? '';
     const scope = { bundle: spec.run.bundle, task: spec.run.id, environment: (await this.ctx.storage.get<string>('key')) ?? '' };
 
-    await keep(this.env.ARTIFACTS, scope, { item, days: spec.cache.days, output: runKey(id, outcome.index, outcome, 'output'), marker: outcome.answer });
+    const output = outcome.inline === true ? { inline: outcome.value ?? '' } : runKey(id, outcome.index, outcome, 'output');
+
+    await keep(this.env.ARTIFACTS, scope, { item, days: spec.cache.days, output, marker: outcome.answer });
   }
 
   /** The task an answer lands for, with its retries: a plain task landing on `name`, or a gang's, running. */

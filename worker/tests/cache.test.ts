@@ -40,16 +40,26 @@ interface Run {
   readonly claim: Claim;
   readonly exitCode: number;
   readonly envelope: string;
+  /** Its envelope rides in its outcome alone (`Outcome.inline`), stored in no R2 object. */
+  readonly inline?: boolean;
 }
 
 /** `vessel`'s run of `claim` ends with `exitCode`: its envelope into R2 under its run, if its answer is the one kept, then
  *  its outcome. */
-async function finish({ job, id, artifacts }: Pick<Awaited<ReturnType<typeof cachedJob>>, 'job' | 'id' | 'artifacts'>, { vessel, claim, exitCode, envelope }: Run): Promise<void> {
+async function finish({ job, id, artifacts }: Pick<Awaited<ReturnType<typeof cachedJob>>, 'job' | 'id' | 'artifacts'>, { vessel, claim, exitCode, envelope, inline = false }: Run): Promise<void> {
   if (!(await job.accept(vessel, claim.index, exitCode, { slot: 0, attempt: claim.attempt }))) return;
-  await artifacts.put(runKey(id, claim.index, { vessel, attempt: claim.attempt }, 'output'), envelope);
-  const outcome: Outcome = { index: claim.index, kind: 'exited', exitCode, seconds: 1, vessel, attempt: claim.attempt, tail: '', output: true, value: envelope, answer: 'value' };
+
+  if (!inline) await artifacts.put(runKey(id, claim.index, { vessel, attempt: claim.attempt }, 'output'), envelope);
+  const outcome: Outcome = { index: claim.index, kind: 'exited', exitCode, seconds: 1, vessel, attempt: claim.attempt, tail: '', output: true, value: envelope, answer: 'value', inline: inline || undefined };
 
   await job.complete(vessel, outcome, 1000);
+}
+
+/** Task `index`'s output as its job serves it (`fileOf`): read where it is stored, or its outcome's text. */
+async function outputOf(job: ArmadaJob, artifacts: ReturnType<typeof bucket>, index: number): Promise<string | undefined> {
+  const file = await job.fileOf(index, 'output');
+
+  return file === null ? undefined : typeof file === 'string' ? artifacts.text(file) : file.inline;
 }
 
 const brief = (outcome: Outcome) => ({ index: outcome.index, cached: outcome.cached ?? false, value: outcome.value });
@@ -83,12 +93,26 @@ describe('a cached task', () => {
     const third = await cachedJob('j3', [{ a: 1, b: 2 }], artifacts);
 
     expect({
-      first: first.begun, second: second.begun, events, output: artifacts.text((await second.job.fileOf(1, 'output')) ?? ''),
+      first: first.begun, second: second.begun, events, output: await outputOf(second.job, artifacts, 1),
       key: artifacts.objects.has(await cacheKey(bundle, 'square', await environmentKey(v.parse(RecipeSchema, {})), { b: 2, a: 1 })), third: third.begun,
     }).toEqual({
       first: ['j1/v1', 'j1/v2'], second: ['j2/v1'], events: [{ index: 1, cached: true, value: '{"ok":true,"value":3}' }], output: '{"ok":true,"value":3}',
       key: true, third: ['j3/v1'],
     });
+  });
+
+  test('keeps a green answer its outcome carried alone, stored in no R2 object, by its text', async () => {
+    const artifacts = bucket();
+    const first = await cachedJob('i1', [4], artifacts);
+    const claim = await first.job.claim('v1');
+
+    if (claim === null || 'waitMs' in claim) throw new Error('v1 got no task');
+    await finish(first, { vessel: 'v1', claim, exitCode: 0, envelope: '{"ok":true,"value":16}', inline: true });
+    await Promise.all(first.pending);
+    const again = await cachedJob('i2', [4], artifacts);
+
+    expect({ ran: first.begun, served: await outputOf(first.job, artifacts, 0), again: (await again.job.events(0)).events.map((event) => brief(event.outcome)), againServed: await outputOf(again.job, artifacts, 0) })
+      .toEqual({ ran: ['i1/v1'], served: '{"ok":true,"value":16}', again: [{ index: 0, cached: true, value: '{"ok":true,"value":16}' }], againServed: '{"ok":true,"value":16}' });
   });
 
   test('is its own: two tasks of one push, with one recipe and one item, each get their own answer', async () => {
@@ -138,7 +162,7 @@ describe('a cached task', () => {
     held.resolve();
     await adding;
 
-    expect({ claimed, events: (await open.job.events(0)).events.map((event) => brief(event.outcome)), output: artifacts.text((await open.job.fileOf(0, 'output')) ?? '') }).toEqual({
+    expect({ claimed, events: (await open.job.events(0)).events.map((event) => brief(event.outcome)), output: await outputOf(open.job, artifacts, 0) }).toEqual({
       claimed: null, events: [{ index: 0, cached: true, value: '{"ok":true,"value":25}' }], output: '{"ok":true,"value":25}',
     });
   });

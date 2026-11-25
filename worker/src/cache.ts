@@ -20,7 +20,8 @@ export interface CacheScope {
 interface Kept {
   readonly item: Json;
   readonly days: number;
-  readonly output: string;
+  /** The R2 key its output is stored at, or the text its outcome carries alone (`Outcome.inline`). */
+  readonly output: string | { readonly inline: string };
   readonly marker: Outcome['answer'];
 }
 
@@ -53,11 +54,19 @@ export async function answer(bucket: R2Bucket, scope: CacheScope, index: number,
  *  when it cannot be. Streamed at its known size when it is too large to read whole. */
 export async function keep(bucket: R2Bucket, scope: CacheScope, { item, days, output, marker }: Kept): Promise<void> {
   try {
+    const key = await cacheKey(scope.bundle, scope.task, scope.environment, item);
+    const customMetadata = { expires: String(Date.now() + days * DAY_MS), answer: marker ?? '' };
+
+    if (typeof output !== 'string') {
+      await bucket.put(key, new TextEncoder().encode(output.inline), { customMetadata });
+
+      return;
+    }
+
     const source = await bucket.get(output);
 
     if (source === null) return;
-    const key = await cacheKey(scope.bundle, scope.task, scope.environment, item);
-    const options = { httpMetadata: source.httpMetadata, customMetadata: { expires: String(Date.now() + days * DAY_MS), answer: marker ?? '' } };
+    const options = { httpMetadata: source.httpMetadata, customMetadata };
 
     if (source.size <= INLINE_BYTES) {
       await bucket.put(key, await source.arrayBuffer(), options);

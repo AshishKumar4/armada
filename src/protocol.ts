@@ -9,11 +9,11 @@ export const Sha = v.pipe(v.string(), v.regex(/^[0-9a-f]{40}$/u));
 
 /** The wire's version, which every request names in its PROTOCOL_HEADER: bump it when a request or an answer changes
  *  shape, so a client and a Worker that do not match say so instead of failing to parse each other. */
-export const PROTOCOL = 15;
+export const PROTOCOL = 16;
 
 /** The oldest client version a Worker still serves. A version that only adds to the wire keeps it, so a project's
  *  pinned client keeps working across a deploy; one that changes what an older client sends or reads raises it. */
-export const OLDEST_CLIENT = 3;
+export const OLDEST_CLIENT = 4;
 
 export const PROTOCOL_HEADER = 'armada-protocol';
 
@@ -197,8 +197,12 @@ export function detach(work: Promise<unknown>, onFailure: (error: Error) => void
 }
 
 /** One task: its item, which `ARMADA_ITEM` carries as JSON, whose numeric `weight` queues it and whose `gang` runs it on
- *  that many containers at once (`gangOf`), and a command's argv. */
-export const TaskSchema = v.object({ item: JsonSchema, argv: v.optional(v.pipe(v.array(v.string()), v.minLength(1))) });
+ *  that many containers at once (`gangOf`), a command's argv, and, in a job that takes its inputs by task
+ *  (`JobSpec.inputsAt`), those of the job's `inputs` it reads: its container takes only these, before it starts. */
+export const TaskSchema = v.object({
+  item: JsonSchema, argv: v.optional(v.pipe(v.array(v.string()), v.minLength(1))),
+  inputs: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(INPUT))), v.maxLength(MAX_INPUT_RUNS))),
+});
 
 export type Task = v.InferOutput<typeof TaskSchema>;
 
@@ -237,8 +241,8 @@ export function itemRefusal(item: Json): string | null {
 /** Why a job of at most `pool` containers refuses these tasks: a command's task carries its argv, each argument short
  *  enough to start, a pushed task's carries none, every item fits its `ARMADA_ITEM`, a gang is a whole number of
  *  containers the pool holds, and under a `budget` every run of an item, each of its gang's ranks, spends a whole cost
- *  the budget holds at once. */
-export function refusal(run: { readonly kind: 'command' | 'task' }, tasks: readonly Task[], { pool, slots = 1, budget, fresh = false }: { readonly pool: number; readonly slots?: number; readonly budget?: number | undefined; readonly fresh?: boolean }): string | null {
+ *  the budget holds at once. A task names inputs only in a job that takes them by task, each among the job's. */
+export function refusal(run: { readonly kind: 'command' | 'task' }, tasks: readonly Task[], { pool, slots = 1, budget, fresh = false, inputs = [], inputsAt = 'container' }: { readonly pool: number; readonly slots?: number; readonly budget?: number | undefined; readonly fresh?: boolean; readonly inputs?: readonly string[]; readonly inputsAt?: 'container' | 'task' }): string | null {
   const odd = tasks.findIndex((task) => (task.argv === undefined) === (run.kind === 'command'));
 
   if (odd >= 0) return `item ${String(odd)} ${run.kind === 'command' ? 'has no argv for its command' : 'has an argv, which a pushed task takes none of'}`;
@@ -263,6 +267,12 @@ export function refusal(run: { readonly kind: 'command' | 'task' }, tasks: reado
   const ganged = tasks.findIndex((task) => !Number.isInteger(gangOf(task.item)) || gangOf(task.item) < 1 || gangOf(task.item) > Math.min(MAX_GANG, pool));
 
   if (ganged >= 0) return `item ${String(ganged)}'s gang is a whole number of containers from 1 to ${String(Math.min(MAX_GANG, pool))}, the job's pool`;
+
+  const reading = tasks.findIndex((task) => task.inputs !== undefined && (inputsAt !== 'task' || task.inputs.some((input) => !inputs.includes(input) && !inputs.includes(input.split('/')[0] ?? ''))));
+
+  if (reading >= 0) {
+    return inputsAt === 'task' ? `item ${String(reading)} names an input its job's inputs do not hold: a task reads among them` : `item ${String(reading)} names inputs, which only a job that takes them by task (inputsAt) reads`;
+  }
 
   if (budget === undefined) return null;
   // A safe integer stays one through JSON: 1e21 is written 1e+21, which the job's SQL reads as a real, not a cost.
@@ -409,6 +419,10 @@ export const JobSpecSchema = v.object({
     v.maxLength(MAX_INPUT_RUNS, `a job takes the artifacts of ${String(MAX_INPUT_RUNS)} tasks at most`),
     v.check((inputs) => new Set(inputs.map((input) => input.split('/')[0])).size <= MAX_INPUT_JOBS, `a job takes the artifacts of ${String(MAX_INPUT_JOBS)} jobs at most`),
   ), []),
+  /** Where the job's `inputs` are taken in: `container`, every one by each container at its boot; `task`, by a
+   *  container only those its next task names (`Task.inputs`), before it starts, each once a container. A judges' job
+   *  takes so only what its judges read, where every container took the union (Dew, 2026-11-25: 2.2M reads a day). */
+  inputsAt: v.optional(v.picklist(['container', 'task']), 'container'),
   env: v.optional(v.record(v.string(), v.string()), {}),
   tmpfs: v.optional(v.array(v.pipe(v.string(), v.startsWith('/'))), ['/tmp', '/dev/shm']),
   /** The most tasks this job runs at once, and so the most containers; the deployment's vCPU ceiling and the item count
@@ -462,6 +476,9 @@ export const JobSpecSchema = v.object({
    *  nothing. Only for a task whose answer those three decide. */
   cache: v.optional(v.object({ days: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(365)) })),
   label: v.optional(v.pipe(v.string(), v.maxLength(200)), ''),
+  /** Which runs keep their log in R2: `all`, or `failed`, those that ended other than 0, each other run's tail in its
+   *  outcome alone (Dew, 2026-11-25: 375k logs stored a day, 495 read). A gang's ranks keep theirs either way. */
+  logs: v.optional(v.picklist(['all', 'failed']), 'all'),
 });
 
 export type JobSpec = v.InferOutput<typeof JobSpecSchema>;
@@ -485,6 +502,10 @@ export const OutcomeSchema = v.object({
    *  of at most INLINE_BYTES. */
   output: v.boolean(),
   value: v.optional(v.string()),
+  /** Its output is `value` alone, kept in no R2 object: text of at most INLINE_BYTES. Absent for one stored. */
+  inline: v.optional(v.literal(true)),
+  /** Its log was not kept, as its job keeps only failed runs' (`JobSpec.logs`): its tail is all of it there is. */
+  log: v.optional(v.literal(false)),
   /** Whether the task's artifacts directory was stored, at `/jobs/<id>/tasks/<index>/artifacts`, a tar.gz. */
   artifacts: v.optional(v.boolean()),
   /** Why a task that ran to its exit kept no artifacts though its directory held some: its packer's exit and what it said. */

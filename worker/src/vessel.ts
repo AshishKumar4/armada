@@ -12,9 +12,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import { atOnce, boundaryOf, BUNDLE_PATH, detach, failureTail, hasCpu, INLINE_BYTES, INPUTS_DIR, JOB_DEADLINE_SECONDS, PY_BUNDLE_PATH, RESUME_PATH, type Commit, type Cpu, type Host, type Outcome } from '../../src/protocol';
 import {
-  AccountFull, clearTask, CPU_INFO, ENTRYPOINT, hostOf, Misplaced, EXEC_MS, INACTIVITY_MS, KEEP_MASK, SLICE_MS, WAIT_SECONDS, MASK, MASK_VALUES, OWN_STATE, TASK, TASK_GROUP, USER_HOME, argvOf, bounded, killOf, launchArgv, launchSlot, launchTask, maskValuesOf, MissingSnapshot, mounts, must, pipeIn, positional, receive, resumeArchive, run, slotRoot, slotTask, startAndAnswer, STATE, STOPPED, taskGroup, unpackInputs, usageFrom, usageOf, waitOn,
+  AccountFull, clearTask, CPU_INFO, ENTRYPOINT, hostOf, Misplaced, EXEC_MS, INACTIVITY_MS, KEEP_MASK, SLICE_MS, WAIT_SECONDS, MASK, MASK_VALUES, OWN_STATE, TASK, TASK_GROUP, USER_HOME, argvOf, bounded, killOf, launchArgv, launchSlot, launchTask, maskValuesOf, MissingSnapshot, mounts, must, pipeIn, positional, receive, resumeArchive, run, slotRoot, slotTask, startAndAnswer, STATE, STOPPED, taskGroup, UNPACK_INPUT, unpackInputs, usageFrom, usageOf, waitOn,
 } from './container';
-import { bundleKey, packKey, resumeKey, runKey, said, SINGLE, textOf, type Env } from './env';
+import { bundleKey, carried, packKey, resumeKey, runKey, said, SINGLE, textOf, type Env } from './env';
 import { CAPACITY_RETRY_MS, grantOf, letGo } from './fleet';
 import type { Claim } from './job';
 import { GANG_DOWN, GANG_UP, RELAY, RELAY_LOG, RELAY_PY } from './relay';
@@ -67,6 +67,8 @@ export interface VesselSpec {
   readonly cpu?: readonly Cpu[];
   /** Its job's priority at the fleet (`JobSpec.priority`); absent for 0. */
   readonly priority?: number;
+  /** Which runs keep their log (`JobSpec.logs`); absent for an earlier Worker's spec, which keeps every one's. */
+  readonly logs?: 'all' | 'failed';
 }
 
 /** A stored spec with its later fields filled: an earlier Worker's lacks `slots`, `slotMemoryBytes` and `runtime`. */
@@ -183,6 +185,10 @@ export const tailOf = (dir: string): string => `tail -c ${String(TAIL_BYTES)} ${
 export class ArmadaVessel extends DurableObject<Env> {
   /** When this object started: one started after its task launched was restarted under it. */
   private readonly born = Date.now();
+
+  /** Each input a claim named that this object took into its container (`takeIn`), by its key, while or once it did. A
+   *  restarted object takes one again, which its unpacking then leaves as it was. */
+  private readonly taken = new Map<string, Promise<void>>();
 
   /** Whether this object watches its container's end (`watch`). */
   private watching = false;
@@ -628,10 +634,40 @@ export class ArmadaVessel extends DurableObject<Env> {
     await this.store(`${dir}/resume.tar.gz`, resumeKey(spec.jobId, index), { contentType: 'application/gzip' });
   }
 
+  /** The inputs a claim names (`Claim.inputs`) in its container, each taken once: a slot whose task needs one another
+   *  slot is taking waits for that take; INPUTS_AT_ONCE read at a time. One R2 no longer holds fails the vessel, as at
+   *  boot. */
+  private async takeIn(container: Container, inputs: readonly Input[]): Promise<void> {
+    await atOnce(inputs, INPUTS_AT_ONCE, async (input) => {
+      const taking = this.taken.get(input.key) ?? (async () => {
+        const archive = await this.env.ARTIFACTS.get(input.key);
+
+        if (archive === null) throw new Error(`the artifacts of task ${String(input.index)} of job ${input.job} are not in R2: a job's artifacts expire 7 days after they are written`);
+        const path = `${INPUTS_DIR}/${input.job}/${String(input.index)}.tar.gz`;
+
+        await pipeIn(container, archive.body, path);
+        await must(container, 'unpacking an input', ['/bin/sh', '-c', UNPACK_INPUT, 'unpack-input', path], { ms: EXEC_MS });
+      })();
+
+      this.taken.set(input.key, taking);
+
+      try {
+        await taking;
+      } catch (cause) {
+        this.taken.delete(input.key);
+
+        throw cause;
+      }
+    });
+  }
+
   private async launch(spec: SlotSpec, container: Container, claim: Claim, slot: number): Promise<void> {
     const layout = layoutOf(spec, slot);
-    // The artifacts its recalled attempt kept, where it was recalled (`kept`): unpacked as its task dir is made.
-    const resume = claim.gang === undefined ? await this.env.ARTIFACTS.get(resumeKey(spec.jobId, claim.index)) : null;
+    // The artifacts its recalled attempt kept, where it was recalled (`kept`): unpacked as its task dir is made. Read
+    // only for a task a recall preempted, as only such an attempt keeps any (Dew, 2026-11-25: 388k reads a day found none).
+    const resume = claim.gang === undefined && claim.resume === true ? await this.env.ARTIFACTS.get(resumeKey(spec.jobId, claim.index)) : null;
+
+    await this.takeIn(container, claim.inputs ?? []);
 
     if (resume !== null) await pipeIn(container, resume.body, resumeArchive(slot));
 
@@ -754,8 +790,10 @@ export class ArmadaVessel extends DurableObject<Env> {
 
     if (!(await job.accept(spec.name, index, oom ? 137 : exitCode, { slot, attempt }))) return null;
     const seconds = (Date.now() - current.startedAt) / 1000;
+    // A run that ended 0 keeps no log where its job keeps only failed runs' (`JobSpec.logs`): its tail says enough.
+    const logged = current.claim.gang !== undefined || spec.logs !== 'failed' || oom || exitCode !== 0 || reason !== undefined;
 
-    if (current.claim.gang === undefined) await this.keepLog(spec, slot, current);
+    if (current.claim.gang === undefined) await this.keepLog(spec, slot, current, logged);
     const tail = await run(container, ['/bin/sh', '-c', tailOf(dir)], { ms: EXEC_MS });
 
     // The task ran to its exit, which its job has accepted: a packer that fails loses its artifacts, said on its outcome
@@ -764,7 +802,7 @@ export class ArmadaVessel extends DurableObject<Env> {
     const artifactsLost = packing.exitCode === 0 ? undefined : `packing the artifacts exited ${String(packing.exitCode)}: ${failureTail(packing.stdout, packing.stderr)}`;
     // Raw bytes: an output file may be an image or an archive, which a text decode would corrupt.
     const kept = { vessel: spec.name, attempt };
-    const out = spec.output || spec.bundle !== null ? await this.store(`${dir}/out`, runKey(spec.jobId, index, kept, 'output'), {}) : null;
+    const out = spec.output || spec.bundle !== null ? await this.store(`${dir}/out`, runKey(spec.jobId, index, kept, 'output'), {}, undefined, true) : null;
     const value = out === null || out.small === null ? undefined : textOf(out.small);
     // A gang's artifacts are its rank 0's; an empty directory stores nothing.
     const packed = rank === 0 && artifactsLost === undefined ? await this.store(`${dir}/artifacts.tar.gz`, runKey(spec.jobId, index, kept, 'artifacts'), { contentType: 'application/gzip' }) : null;
@@ -782,7 +820,7 @@ export class ArmadaVessel extends DurableObject<Env> {
     const killed = oom;
 
     return {
-      index, kind: 'exited', reason, exitCode: killed ? 137 : exitCode, seconds, vessel: spec.name, attempt, slot, tail: tail.stdout, output: out !== null, value, answer, artifacts: packed === null ? undefined : true, artifactsLost, error, ...usage,
+      index, kind: 'exited', reason, exitCode: killed ? 137 : exitCode, seconds, vessel: spec.name, attempt, slot, tail: tail.stdout, output: out !== null, value, inline: out?.stored === false ? true : undefined, log: logged ? undefined : false, answer, artifacts: packed === null ? undefined : true, artifactsLost, error, ...usage,
       host: await this.ctx.storage.get<Host>('host'),
     };
   }
@@ -808,12 +846,15 @@ export class ArmadaVessel extends DurableObject<Env> {
     }
   }
 
-  /** The task's log, its secrets masked, into R2 as its rank's; a gang rank's ends with the relay's own, how each of its
-   *  links dropped or ended. Gangs only run with one slot, so `dir` is TASK for them. */
-  private async keepLog(spec: SlotSpec, slot: number, current: Current): Promise<void> {
+  /** The task's log, its secrets masked, into R2 as its rank's, where it is `stored`; masked either way, as its tail is
+   *  read from it. A gang rank's ends with the relay's own, how each of its links dropped or ended. Gangs only run with
+   *  one slot, so `dir` is TASK for them. */
+  private async keepLog(spec: SlotSpec, slot: number, current: Current, stored = true): Promise<void> {
     const { dir, mask } = layoutOf(spec, slot);
 
     await this.mask(current.claim.secrets, mask, `${dir}/log`);
+
+    if (!stored) return;
 
     if (current.claim.gang !== undefined) {
       await must(this.container(), 'appending the relay\'s log', ['/bin/sh', '-c', `{ echo; echo '--- the relay'; tail -c 65536 ${RELAY_LOG}; } >> ${dir}/log 2>/dev/null || :`], { ms: EXEC_MS });
@@ -835,9 +876,10 @@ export class ArmadaVessel extends DurableObject<Env> {
   /**
    * A file in the container into R2 under `key`, with `customMetadata` beside it, streamed at any size: R2 takes a
    * stream of a length it knows, so the file's size is read first. Null when there is no such file; else the file's
-   * bytes when it is small enough to ride in the task's outcome.
+   * bytes when it is small enough to ride in the task's outcome, and whether it was stored: an `inline` file that small
+   * and text, which its outcome carries whole (`Outcome.inline`), is not (Dew, 2026-11-25: 144k outputs a day).
    */
-  private async store(path: string, key: string, httpMetadata: R2HTTPMetadata, customMetadata?: Record<string, string>): Promise<{ readonly small: ArrayBuffer | null } | null> {
+  private async store(path: string, key: string, httpMetadata: R2HTTPMetadata, customMetadata?: Record<string, string>, inline = false): Promise<{ readonly small: ArrayBuffer | null; readonly stored: boolean } | null> {
     const container = this.container();
     const sized = await run(container, ['stat', '-c', '%s', path], { ms: EXEC_MS });
 
@@ -848,9 +890,10 @@ export class ArmadaVessel extends DurableObject<Env> {
       return await bounded(EXEC_MS, async (signal) => {
         const read = await (await container.exec(['cat', path], { signal })).output();
 
+        if (inline && carried(read.stdout)) return { small: read.stdout, stored: false };
         await this.env.ARTIFACTS.put(key, read.stdout, { httpMetadata, customMetadata });
 
-        return { small: read.stdout };
+        return { small: read.stdout, stored: true };
       });
     }
 
@@ -864,7 +907,7 @@ export class ArmadaVessel extends DurableObject<Env> {
 
     if (exitCode !== 0) throw new Error(`reading ${path} exited ${String(exitCode)}`);
 
-    return { small: null };
+    return { small: null, stored: true };
   }
 
   private async retire(spec: VesselSpec): Promise<false> {

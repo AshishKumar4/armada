@@ -813,7 +813,7 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
 
   /** Group `at`'s task job of its plan indexes `indexes`, started on `share` containers within `within` seconds of the
    *  run's deadline, which bound its tasks' timeout; a judges' job with the map tasks' artifacts it reads (`more`). */
-  const start = ({ at, indexes }: { readonly at: number; readonly indexes: readonly number[] }, share: number, within: number, more: { readonly inputs?: readonly string[]; readonly files?: Readonly<Record<string, string>> } = {}) => {
+  const start = ({ at, indexes }: { readonly at: number; readonly indexes: readonly number[] }, share: number, within: number, more: { readonly inputs?: readonly string[]; readonly taskInputs?: (index: number) => readonly string[]; readonly files?: Readonly<Record<string, string>> } = {}) => {
     const group = { ...groups[at] ?? { name: undefined, size: base, judging: false, later: false, drawing: false, fresh: false }, indexes };
     const own = owns[at] ?? { environment, spec };
     const groupRanks = group.indexes.map((index) => ranks[index] ?? 1);
@@ -834,7 +834,7 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
     });
 
     const taskOptions = { timeout: Math.min(config.task.timeout ?? within, within), speculative: config.task.speculative, fresh: group.fresh, hedge: config.task.hedge, secrets: taskSecrets };
-    const jobOptions = { ...options, slots: held, deadline: within, pool, cpu: config.task.cpu, inputs: more.inputs, files: { ...options.files, ...more.files } };
+    const jobOptions = { ...options, slots: held, deadline: within, pool, cpu: config.task.cpu, logs: config.task.logs, inputs: more.inputs, taskInputs: more.taskInputs, files: { ...options.files, ...more.files } };
     const job = config.task.verdict ? commandTask(own.spec.recipe, argv, { ...taskOptions, output: 'text' }).stream(entries, jobOptions) : commandTask(own.spec.recipe, argv, taskOptions).stream(entries, jobOptions);
 
     return { ...group, job, lanes, most, pool, tasks: entries.length };
@@ -1068,7 +1068,10 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
       const judging = groups.flatMap((group, at) => (group.judging ? judgeChunks(group.indexes.filter((index) => !unjudged.has(index) && (asked?.has(index) ?? true)), read) : []).map((indexes) => {
         const after = Object.fromEntries(indexes.map((index) => [nameOf(index), read(index).map((run) => `${INPUTS_DIR}/${run}`)]));
 
-        return { at, indexes, more: { inputs: [...new Set(indexes.flatMap(read))], files: { [AFTER_FILE]: JSON.stringify(after) } } };
+        // Each judge's container takes only the archives that judge reads, by its place in the job (`JobSpec.inputsAt`).
+        const taskInputs = (local: number) => read(indexes[local] ?? -1);
+
+        return { at, indexes, more: { inputs: [...new Set(indexes.flatMap(read))], taskInputs, files: { [AFTER_FILE]: JSON.stringify(after) } } };
       }));
 
       if (judging.length === 0) return null;

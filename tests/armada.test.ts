@@ -1894,7 +1894,7 @@ Date.now = () => now() + skipped;
 
   // #65: a cell of Dew's accuracy gate pooled 512 to 2048 draws in one task of 12 to 35 minutes, as no task could wait on
   // others: the cell's wall was one container's.
-  test('runs a judge after the map tasks it names, given their artifacts, its row the verdict; one whose map task failed fails naming it', async () => {
+  test('runs a judge after the map tasks it names, given their artifacts, its container taking only its own, its row the verdict; one whose map task failed fails naming it', async () => {
     const plan: Json = { include: [{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'plain' }, { name: 'j', after: ['a', 'b'] }, { name: 'k', after: ['c'] }] };
     const nameOf = (item: Json) => v.parse(v.object({ name: v.string() }), item).name;
     const drawn = mkdtempSync(join(tmpdir(), 'armada-draws-'));
@@ -1903,13 +1903,20 @@ Date.now = () => now() + skipped;
     // Each task keeps its draws as its artifacts.
     const draws = Bun.spawnSync(['tar', '-czf', '-', '-C', drawn, 'draws.json']).stdout;
 
-    const ran = await run(['--json'], plan, {}, { taskConfig: { verdict: false }, exitOf: (item) => nameOf(item) === 'c' ? 1 : 0, artifacts: [draws, draws, draws, draws] });
+    const ran = await run(['--json'], plan, {}, { taskConfig: { verdict: false, logs: 'failed' }, exitOf: (item) => nameOf(item) === 'c' ? 1 : 0, artifacts: [draws, draws, draws, draws] });
 
     rmSync(drawn, { recursive: true, force: true });
 
-    const jobs = ran.bodies.map((body) => v.parse(v.object({ items: v.array(v.object({ item: JsonSchema })), inputs: v.optional(v.array(v.string())), files: v.optional(v.record(v.string(), v.string())) }), body))
+    const Body = v.object({
+      items: v.array(v.object({ item: JsonSchema, inputs: v.optional(v.array(v.string())) })), inputs: v.optional(v.array(v.string())), inputsAt: v.optional(v.string()),
+      files: v.optional(v.record(v.string(), v.string())), logs: v.optional(v.string()),
+    });
+
+    const jobs = ran.bodies.map((body) => v.parse(Body, body))
       .filter(({ items }) => items.length > 0 && JSON.stringify(items[0]?.item) !== '{}')
-      .map(({ items, inputs, files }) => ({ items: items.map(({ item }) => nameOf(item)), inputs, after: files?.['after.json'] === undefined ? undefined : JSON.parse(files['after.json']) }));
+      .map(({ items, inputs, inputsAt, files, logs }) => ({
+        items: items.map(({ item }) => nameOf(item)), inputs, inputsAt, own: items.map((task) => task.inputs), logs, after: files?.['after.json'] === undefined ? undefined : JSON.parse(files['after.json']),
+      }));
 
     const { rows } = v.parse(v.object({ rows: v.array(v.object({ name: v.string(), exitCode: v.number(), output: v.string() })) }), JSON.parse(ran.stdout));
 
@@ -1917,8 +1924,9 @@ Date.now = () => now() + skipped;
 
     expect({ exit: ran.exit, jobs, rows: rows.map(({ name, exitCode }) => [name, exitCode]), why: rows.find(({ name }) => name === 'k')?.output, recorded }).toEqual({
       exit: 1, recorded: { a: 1, b: 1, plain: 1, j: 1 },
-      jobs: [{ items: ['plain'], inputs: undefined, after: undefined }, { items: ['a', 'b', 'c'], inputs: undefined, after: undefined },
-        { items: ['j'], inputs: ['tasks-2/0', 'tasks-2/1'], after: { j: ['/armada/inputs/tasks-2/0', '/armada/inputs/tasks-2/1'] } }],
+      jobs: [{ items: ['plain'], inputs: undefined, inputsAt: undefined, own: [undefined], logs: 'failed', after: undefined },
+        { items: ['a', 'b', 'c'], inputs: undefined, inputsAt: undefined, own: [undefined, undefined, undefined], logs: 'failed', after: undefined },
+        { items: ['j'], inputs: ['tasks-2/0', 'tasks-2/1'], inputsAt: 'task', own: [['tasks-2/0', 'tasks-2/1']], logs: 'failed', after: { j: ['/armada/inputs/tasks-2/0', '/armada/inputs/tasks-2/1'] } }],
       rows: [['plain', 0], ['j', 0], ['k', 1]], why: 'its map tasks did not all pass: c RED (exit 1)',
     });
   });

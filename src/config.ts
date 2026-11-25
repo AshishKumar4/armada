@@ -62,8 +62,8 @@ const ConfigSchema = v.object({
   /** `local` runs the plan in this checkout where it is the commit itself and clean, as a CI runner's is, rather than
    *  in a container whose start can take a minute; elsewhere the plan runs in a container as ever. */
   plan: v.object({ command: v.pipe(v.array(v.string()), v.minLength(1)), local: v.optional(v.boolean(), false) }),
-  /** The task job's own settings (`slots`, `mode`, `cpu`, `speculative`, `hedge`, `timeout`, `secrets`) are a job's, as a
-   *  job spec has them. */
+  /** The task job's own settings (`slots`, `mode`, `cpu`, `speculative`, `hedge`, `timeout`, `secrets`, `logs`) are a
+   *  job's, as a job spec has them. */
   task: v.object({
     command: v.pipe(v.array(v.string()), v.minLength(1)),
     /** The matrix key that names a task; `name`, else the first string-valued key, by default. */
@@ -72,7 +72,7 @@ const ConfigSchema = v.object({
     /** The exit its command makes when a row it reported is red, and no other failure came: the rows then stand as
      *  reported, where any other nonzero exit fails every green one (`underExit`). */
     redExit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(255))),
-    ...v.pick(JobSpecSchema, ['slots', 'mode', 'cpu', 'speculative', 'hedge', 'timeout', 'secrets']).entries,
+    ...v.pick(JobSpecSchema, ['slots', 'mode', 'cpu', 'speculative', 'hedge', 'timeout', 'secrets', 'logs']).entries,
   }),
 });
 

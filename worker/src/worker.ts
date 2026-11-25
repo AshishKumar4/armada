@@ -381,8 +381,13 @@ const jobs: Handler = async (request, env, [id, tail, index, leaf, run, file], u
   if (tail !== 'tasks' || index === undefined || !/^\d+$/u.test(index) || (leaf !== 'output' && leaf !== 'log' && leaf !== 'artifacts')) return undefined;
   const key = await job.fileOf(Number(index), leaf);
 
+  if (key === null) return notFound();
+
+  // An output its outcome carries alone is served as its bytes, as one stored with no type would be.
+  if (typeof key !== 'string') return new Response(new TextEncoder().encode(key.inline));
+
   // A task an earlier Worker finished keeps its files under the task itself.
-  return key === null ? notFound() : await object(env, key, taskKey(id, Number(index), leaf));
+  return await object(env, key, taskKey(id, Number(index), leaf));
 };
 
 /** `/secrets` lists the names set; `PUT /secrets/<name>` sets one from the body, `DELETE` removes it. No route answers

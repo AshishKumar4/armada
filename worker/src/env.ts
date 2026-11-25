@@ -112,6 +112,14 @@ export function textOf(bytes: ArrayBuffer): string | undefined {
   }
 }
 
+/** Whether `bytes` are text an outcome carries whole (`Outcome.inline`): UTF-8 whose text (`textOf`, which drops a
+ *  leading byte-order mark) is every one of them. */
+export function carried(bytes: ArrayBuffer): boolean {
+  const text = textOf(bytes);
+
+  return text !== undefined && new TextEncoder().encode(text).byteLength === bytes.byteLength;
+}
+
 /** The one instance of a deployment-wide object. */
 export const SINGLE = 'all';
 

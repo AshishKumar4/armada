@@ -288,9 +288,11 @@ one word, and `` sh.raw`...` `` doesn't escape, for a script that is itself shel
 | `lease` | `true` ends the job 3 minutes after this process stops following it, however the process ends: killed, its runner gone, or its network lost. `armada map` and `armada run` always set it. Default `false`: the job runs on alone. |
 | `deadline` | The whole job's limit in seconds, starts included: 21600 (6 hours) unless set. `null` (`--deadline=none`) for none, only with `lease`: the job then ends when its tasks do, when it is cancelled, or 3 minutes after its client stops following it. |
 | `inputs` | Ended jobs, by id, whose tasks' artifacts every container gets under `{inputs}` (`--inputs=<job,...>`), so a reduce takes what a map's tasks wrote; `<job>/<index>` takes one task's. A job's artifacts expire 7 days after they are written. |
+| `taskInputs` | Each task's own inputs, by its index, among `inputs`: a container then takes only those of the task it runs next, before it starts, each once a container, never every one at boot. |
+| `logs` | `'failed'` keeps the log of only a run that ended other than 0; a green run's last lines are still in its result's `meta.tail`. Default `'all'`. A gang's ranks keep theirs either way. |
 | `label`, `env`, `files`, `tmpfs` | The job's name in the dashboard, its environment, its small files (`{files}`), and the paths that get a fresh tmpfs. |
 
-These go to `.map` and `.stream` as `map(items, { pool, slots, budget, mode, cpu, priority, lease, deadline, label, env, files, inputs, tmpfs })`.
+These go to `.map` and `.stream` as `map(items, { pool, slots, budget, mode, cpu, priority, lease, deadline, label, env, files, inputs, taskInputs, logs, tmpfs })`.
 
 armada records each task's CPU, peak memory and disk, by its task and environment and by its item. Its CPU counts only
 from runs that had their container to themselves. A packed container takes another task only while their recorded use
@@ -390,8 +392,8 @@ also name the `rows` its task must report; other rows leave the run ungraded, an
 `large` for a test that uses more cores.
 
 A matrix entry that names others `after` is a judge: it runs once those map tasks have all passed, in a second wave of
-task jobs, and reads their artifacts under `{inputs}`. `{files}/after.json` maps each judge's name to its map tasks'
-directories. A judge whose map tasks didn't all pass reads red, naming them. Only the judge is graded: its map tasks
+task jobs, and reads their artifacts under `{inputs}`, its container taking only its own map tasks'. `{files}/after.json`
+maps each judge's name to its map tasks' directories. A judge whose map tasks didn't all pass reads red, naming them. Only the judge is graded: its map tasks
 count as its inputs, and their seconds weigh them in the next plan. This splits one long pooled check into map tasks
 of a few minutes each and a light judge:
 
@@ -441,6 +443,7 @@ for the other.
 | `task.hedge` | `0` | Runs this many of the plan's heaviest tasks twice from the start, the first answer kept. |
 | `task.timeout` | `3600` | A task's limit, in seconds. |
 | `task.secrets` | `[]` | The secrets each task gets in its environment, by name. |
+| `task.logs` | `all` | As the job option: `failed` keeps only failed runs' logs. |
 
 | Size | vCPU | Memory | Cloudflare instance type |
 |---|---|---|---|

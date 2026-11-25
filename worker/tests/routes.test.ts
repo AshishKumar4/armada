@@ -38,6 +38,36 @@ describe('a task\'s files', () => {
       .toEqual({ kept: [200, 'packed', 'application/gzip'], none: 404, earlier: 'earlier', leaf: 404, missing: 404 });
   });
 
+  test('serve an output its outcome carries alone as its bytes, and a log its job kept none of as none, R2 unread for either', async () => {
+    const id = '20261011120000-0123abcd';
+    const artifacts = bucket();
+    const read: string[] = [];
+    const get = artifacts.get.bind(artifacts);
+
+    artifacts.get = async (key: string) => {
+      read.push(key);
+
+      return await get(key);
+    };
+
+    const env = world({
+      ARMADA_TOKEN: TOKEN, VERSION: { id: 'v', tag: '', timestamp: '' }, ARTIFACTS: artifacts, ENVIRONMENTS: readyRegistry(),
+      JOB: namespace(() => job), VESSEL: namespace(() => ({ begin: async () => undefined, stop: async () => true })),
+    });
+
+    const job = new ArmadaJob(state().ctx, env);
+
+    await job.create(id, v.parse(JobSpecSchema, { recipe: {}, items: [{ item: 'a', argv: ['true'] }], run: { kind: 'command' }, output: true, logs: 'failed' }));
+    await job.alarm();
+    await job.claim('v1');
+    await job.accept('v1', 0, 0, { slot: 0, attempt: 1 });
+    await job.complete('v1', { index: 0, kind: 'exited', exitCode: 0, seconds: 1, vessel: 'v1', attempt: 1, tail: '', output: true, value: '{"n": 1}', inline: true, log: false }, 1000);
+    const ask = async (path: string) => await worker.fetch(new Request(`https://armada.test/jobs/${id}/tasks/${path}`, { headers: { authorization: `Bearer ${TOKEN}`, 'armada-protocol': '7' } }), env);
+    const [output, log] = await Promise.all(['0/output', '0/log'].map(ask));
+
+    expect({ output: [output?.status, await output?.text()], log: log?.status, read }).toEqual({ output: [200, '{"n": 1}'], log: 404, read: [] });
+  });
+
   // A gang's red ends in one rank's answer, while its cause is often in another rank's log, or an earlier attempt's.
   test('list every run of a task that kept a log, each gang rank and attempt with its rank, and serve each run\'s log', async () => {
     const id = '20261011120000-0123abcd';

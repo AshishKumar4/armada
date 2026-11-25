@@ -125,6 +125,12 @@ export interface MapOptions {
   /** Ended jobs, by id, whose tasks' artifacts every container gets under `{inputs}/<job>/<index>` (`JobSpec.inputs`): a
    *  reduce over what a map's tasks wrote. `<job>/<index>` takes one task's. */
   readonly inputs?: readonly string[];
+  /** Each task's own inputs, by its index, among `inputs`: a container then takes only those of the task it runs next,
+   *  before it starts, never every one at boot (`JobSpec.inputsAt`). */
+  readonly taskInputs?: (index: number) => readonly string[];
+  /** Which runs keep their log: `all` (the default), or `failed`, a green run's tail in its outcome alone
+   *  (`JobSpec.logs`). */
+  readonly logs?: 'all' | 'failed';
   /** Whose containers start first while the fleet is full: a job of a higher priority waits ahead of lower ones, and
    *  has their newest containers end until it fits; a task they still run a minute on runs again later, at no cost to
    *  its retries (`JobSpec.priority`). Default 0. */
@@ -437,17 +443,25 @@ abstract class Base<I extends Json, O> {
     const { commit, ...environment } = this.recipe;
 
     const spec = {
-      recipe: environment, commit, run, output, pool: options.pool, slots: options.slots, budget: options.budget, mode: options.mode, cpu: options.cpu === undefined ? undefined : [options.cpu].flat(), label: options.label, env: options.env, files: options.files, inputs: options.inputs === undefined ? undefined : [...options.inputs], tmpfs: options.tmpfs === undefined ? undefined : [...options.tmpfs],
+      recipe: environment, commit, run, output, pool: options.pool, slots: options.slots, budget: options.budget, mode: options.mode, cpu: options.cpu === undefined ? undefined : [options.cpu].flat(), label: options.label, env: options.env, files: options.files, inputs: options.inputs === undefined ? undefined : [...options.inputs], inputsAt: options.taskInputs === undefined ? undefined : 'task' as const, logs: options.logs, tmpfs: options.tmpfs === undefined ? undefined : [...options.tmpfs],
       deadline: options.deadline, gangStartTimeout: options.gangStartTimeout, lease: options.lease, priority: options.priority,
       timeout: this.options.timeout, speculative: this.options.speculative, fresh: this.options.fresh, hedge: this.options.hedge, retries: this.options.retries,
       secrets: this.options.secrets === undefined ? undefined : [...this.options.secrets], cache: this.options.cache,
+    };
+
+    // A task's own inputs ride beside its item (`Task.inputs`).
+    const wire = async (item: I, index: number): Promise<WireTask> => {
+      const task = await this.wire(item, index);
+      const named = options.taskInputs?.(index);
+
+      return named === undefined ? task : { ...task, inputs: [...named] };
     };
 
     if (Array.isArray(items)) {
       const all: readonly I[] = items;
 
       if (all.length > MAX_TASKS) throw new Error(`a job takes at most ${String(MAX_TASKS)} items, not ${String(all.length)}`);
-      const tasks = await Promise.all(all.map(async (item, index) => await this.wire(item, index)));
+      const tasks = await Promise.all(all.map(wire));
       const id = await armada.create({ ...spec, items: tasks });
 
       submission.sent.push(...all);
@@ -457,7 +471,7 @@ abstract class Base<I extends Json, O> {
 
     const id = await armada.create({ ...spec, items: [], open: true });
 
-    submission.pump(id, items, async (item, index) => await this.wire(item, index));
+    submission.pump(id, items, wire);
 
     return id;
   }

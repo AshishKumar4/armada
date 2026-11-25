@@ -153,6 +153,20 @@ for archive in '${dir}'/*/*.tar.gz; do
 done
 chmod -R a+rX,go-w '${dir}'`;
 
+/** As root, before a task that names it starts (`JobSpec.inputsAt` of `task`): the one archive `$1`,
+ *  `<job>/<index>.tar.gz`, unpacked into `<job>/<index>` whole or not at all, beside the slots' tasks that read the
+ *  others; nothing where an earlier take left it unpacked. */
+export const UNPACK_INPUT = `set -eu
+archive="$1"
+into="\${archive%.tar.gz}"
+if [ -d "$into" ]; then rm -f "$archive"; exit 0; fi
+rm -rf "$into.part"
+mkdir -p "$into.part"
+tar --no-same-owner -xzf "$archive" -C "$into.part"
+rm -f "$archive"
+chmod -R a+rX,go-w "$into.part"
+mv "$into.part" "$into"`;
+
 /** As the user: the pack at /armada/pack into the checkout's repository (a new one while preparing), then its boundary,
  *  the arguments after the commit, marked shallow, and of what was marked before only the commits still lacking a
  *  parent, which a later pack may have brought: so git walks exactly what the repository holds (#34). Then the commit

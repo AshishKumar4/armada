@@ -515,4 +515,45 @@ describe('a job that takes another job\'s artifacts as inputs', () => {
       ],
     });
   });
+
+  test('that takes them by task gives no container any at boot and each claim those its task names; a task naming one its job does not hold, or naming any in a job that takes them at boot, is refused', async () => {
+    const begun: VesselSpec[] = [];
+    const { armada, jobs } = deployment(undefined, 'a', { ENVIRONMENTS: readyRegistry(), VESSEL: namespace(() => ({ begin: async (given: VesselSpec) => { begun.push(given); }, stop: async () => true })) });
+    const shards = await armada.create({ ...spec, items: ['a', 'b', 'c'].map((item) => ({ item, argv: ['true'] })), mode: 'fast' });
+    const sharding = jobs.get(shards);
+
+    if (sharding === undefined) throw new Error('no shards job');
+    await sharding.alarm();
+
+    for (const index of [0, 1, 2]) {
+      const claim = await sharding.claim('v1');
+
+      if (claim === null || 'waitMs' in claim || !(await sharding.accept('v1', claim.index, 0, { slot: 0, attempt: claim.attempt }))) throw new Error(`v1 got no task ${String(index)}`);
+      await sharding.complete('v1', { index: claim.index, kind: 'exited', exitCode: 0, seconds: 1, vessel: 'v1', attempt: claim.attempt, tail: '', output: false, artifacts: true }, 1000);
+    }
+
+    begun.length = 0;
+    const judging = [[`${shards}/0`], [`${shards}/1`, `${shards}/2`], []];
+    const judges = await armada.create({ ...spec, mode: 'fast', inputs: [shards], inputsAt: 'task', items: judging.map((inputs, at) => ({ item: at, argv: ['true'], inputs })) });
+    const judge = jobs.get(judges);
+
+    if (judge === undefined) throw new Error('no judges job');
+    await judge.alarm();
+    const claimed = [];
+
+    for (let at = 0; at < judging.length; at += 1) {
+      const claim = await judge.claim('v1');
+
+      if (claim === null || 'waitMs' in claim) throw new Error(`v1 got no judge ${String(at)}`);
+      claimed[claim.index] = claim.inputs?.map((input) => input.index);
+    }
+
+    const outside = await settled(armada.create({ ...spec, inputs: [`${shards}/0`], inputsAt: 'task', items: [{ item: 0, argv: ['true'], inputs: [`${shards}/1`] }] }));
+    const atBoot = await settled(armada.create({ ...spec, inputs: [shards], items: [{ item: 0, argv: ['true'], inputs: [`${shards}/1`] }] }));
+
+    expect({ boot: [...new Set(begun.map((each) => JSON.stringify(each.inputs)))], claimed, outside, atBoot }).toEqual({
+      boot: ['[]'], claimed: [[0], [1, 2], []],
+      outside: expect.stringContaining('item 0 names an input its job\'s inputs do not hold'), atBoot: expect.stringContaining('item 0 names inputs, which only a job that takes them by task'),
+    });
+  });
 });
