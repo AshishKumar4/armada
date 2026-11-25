@@ -157,6 +157,10 @@ chmod -R a+rX,go-w '${dir}'`;
  *  inputs' own filesystem, so a whole one moves into place in one rename. */
 export const TAKING_DIR = `${STATE}/taking`;
 
+/** As root, before any take: TAKING_DIR root's alone (0700), so no task reaches an archive or its members, whatever
+ *  modes they carry, before they are made read-only and moved into the inputs. */
+export const TAKING = `install -d -m 700 -o root -g root ${TAKING_DIR}`;
+
 /** As root, before a task that names it starts (`JobSpec.inputsAt` of `task`): the one archive `$1` (root's alone,
  *  under TAKING_DIR, so no task beside it changes it first) unpacked beside it, then moved whole to `$2`, where
  *  the tasks beside it read the others: none sees it half unpacked. Nothing where an earlier take put it there. */

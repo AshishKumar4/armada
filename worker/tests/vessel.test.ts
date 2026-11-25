@@ -378,16 +378,18 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
     const reads: string[] = [];
     const taken = await run(0, { tasks: 2, claimed: { inputs }, held: inputs.map((input) => input.key), reading: async (key) => { reads.push(key); } });
     const unpacks = taken.execs.flatMap((argv, at) => argv[3] === 'unpack-input' ? [{ archive: argv[4], into: argv[5], at }] : []);
-    // Each archive piped in as root's alone (`pipeIn`'s secret), so no task beside it changes it before it is unpacked.
+    // Each archive piped in as root's alone (`pipeIn`'s secret), under TAKING_DIR made root's alone first, so no task
+    // beside it changes it or its members before they are unpacked read-only.
     const owned = taken.execs.filter((argv) => argv[3] === 'pipe-in' && (argv[4] ?? '').startsWith(TAKING_DIR)).map((argv) => (argv[2] ?? '').includes('chown'));
+    const privateFirst = taken.execs.findIndex((argv) => argv[2] === TAKING) < taken.execs.findIndex((argv) => argv[3] === 'pipe-in' && (argv[4] ?? '').startsWith(TAKING_DIR));
     const missing = await run(0, { claimed: { inputs }, held: [inputs[0]?.key ?? ''] });
 
     expect({
-      exits: taken.exits, reads: reads.filter((key) => key.startsWith('jobs/')), unpacked: unpacks.map(({ archive, into }) => [archive, into]), owned,
+      exits: taken.exits, reads: reads.filter((key) => key.startsWith('jobs/')), unpacked: unpacks.map(({ archive, into }) => [archive, into]), owned, privateFirst,
       launched: taken.execs.findIndex((argv) => argv[3] === 'launch') > Math.max(...unpacks.map(({ at }) => at)),
       missing: [missing.exits, missing.failed],
     }).toEqual({
-      exits: [0, 0], reads: inputs.map((input) => input.key), owned: [false, false], launched: true,
+      exits: [0, 0], reads: inputs.map((input) => input.key), owned: [false, false], privateFirst: true, launched: true,
       unpacked: inputs.map((input) => [`${TAKING_DIR}/${shards}.${String(input.index)}.tar.gz`, `${INPUTS_DIR}/${shards}/${String(input.index)}`]),
       missing: [[], [`the artifacts of task 2 of job ${shards} are not in R2: a job's artifacts expire 7 days after they are written`]],
     });
@@ -413,6 +415,22 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
     expect({ exits: taken.exits, most: reads.most, taken: counts.length, once: counts.every((count) => count === 1) }).toEqual({ exits: [0, 0, 0], most: INPUTS_AT_ONCE, taken: 80, once: true });
   });
 
+  test('takes none after one fails: the vessel fails naming it, no take queued behind the ones started reading R2', async () => {
+    const many = Array.from({ length: 40 }, (_, index) => ({ job: shards, index, key: `jobs/${shards}/tasks/${String(index)}/v1.1/artifacts.tar.gz` }));
+    let reads = 0;
+
+    const reading = async (key: string) => {
+      if (key.startsWith('jobs/')) reads += 1;
+      await Bun.sleep(1);
+    };
+
+    // The first archive R2 no longer holds.
+    const taken = await run(0, { claimed: { inputs: many }, held: many.slice(1).map((input) => input.key), reading });
+
+    expect({ exits: taken.exits, failed: taken.failed, reads })
+      .toEqual({ exits: [], failed: [`the artifacts of task 0 of job ${shards} are not in R2: a job's artifacts expire 7 days after they are written`], reads: INPUTS_AT_ONCE });
+  });
+
   test('has an archive unpacked apart from the inputs, then moved whole into its own directory, read-only to its tasks, nothing left behind; one taken before stays as it was', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'armada-input-'));
 
@@ -420,8 +438,10 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
       const archive = join(scratch, 'taking', `${shards}.0.tar.gz`);
       const into = join(scratch, 'inputs', shards, '0');
 
+      // A member the archive keeps world-writable.
       const pack = (text: string) => {
         writeFileSync(join(scratch, 'source', 'part.json'), text);
+        Bun.spawnSync(['chmod', '777', join(scratch, 'source', 'part.json')]);
         Bun.spawnSync(['tar', '-czf', archive, '-C', join(scratch, 'source'), '.']);
       };
 
@@ -435,7 +455,7 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
       const mode = Bun.spawnSync(['stat', '-c', '%a', join(into, 'part.json')], { stdout: 'pipe' }).stdout.toString().trim();
 
       expect({ first, again, listed, mode, read: readFileSync(join(into, 'part.json'), 'utf8') }).toEqual({
-        first: 0, again: 0, listed: ['', '/inputs', `/inputs/${shards}`, `/inputs/${shards}/0`, `/inputs/${shards}/0/part.json`, '/taking'], mode: '644', read: 'shard 0',
+        first: 0, again: 0, listed: ['', '/inputs', `/inputs/${shards}`, `/inputs/${shards}/0`, `/inputs/${shards}/0/part.json`, '/taking'], mode: '755', read: 'shard 0',
       });
     } finally {
       rmSync(scratch, { recursive: true, force: true });

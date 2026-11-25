@@ -12,7 +12,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { atOnce, boundaryOf, BUNDLE_PATH, detach, failureTail, hasCpu, INLINE_BYTES, INPUTS_DIR, JOB_DEADLINE_SECONDS, PY_BUNDLE_PATH, RESUME_PATH, type Commit, type Cpu, type Host, type Outcome } from '../../src/protocol';
 import {
-  AccountFull, clearTask, CPU_INFO, ENTRYPOINT, hostOf, Misplaced, EXEC_MS, INACTIVITY_MS, KEEP_MASK, SLICE_MS, WAIT_SECONDS, MASK, MASK_VALUES, OWN_STATE, TASK, TASK_GROUP, USER_HOME, argvOf, bounded, killOf, launchArgv, launchSlot, launchTask, maskValuesOf, MissingSnapshot, mounts, must, pipeIn, positional, receive, resumeArchive, run, slotRoot, slotTask, startAndAnswer, STATE, STOPPED, taskGroup, TAKING_DIR, UNPACK_INPUT, unpackInputs, usageFrom, usageOf, waitOn,
+  AccountFull, clearTask, CPU_INFO, ENTRYPOINT, hostOf, Misplaced, EXEC_MS, INACTIVITY_MS, KEEP_MASK, SLICE_MS, WAIT_SECONDS, MASK, MASK_VALUES, OWN_STATE, TASK, TASK_GROUP, USER_HOME, argvOf, bounded, killOf, launchArgv, launchSlot, launchTask, maskValuesOf, MissingSnapshot, mounts, must, pipeIn, positional, receive, resumeArchive, run, slotRoot, slotTask, startAndAnswer, STATE, STOPPED, taskGroup, TAKING, TAKING_DIR, UNPACK_INPUT, unpackInputs, usageFrom, usageOf, waitOn,
 } from './container';
 import { bundleKey, carried, packKey, resumeKey, runKey, said, SINGLE, textOf, type Env } from './env';
 import { CAPACITY_RETRY_MS, grantOf, letGo } from './fleet';
@@ -194,6 +194,12 @@ export class ArmadaVessel extends DurableObject<Env> {
   private taking = 0;
 
   private readonly waitingToTake: (() => void)[] = [];
+
+  /** TAKING_DIR made root's alone, once an object, before its first take. */
+  private takingDir: Promise<unknown> | undefined;
+
+  /** Why a take failed: the vessel fails with it, so no take waiting starts after it. */
+  private takeFailed: unknown;
 
   /** Whether this object watches its container's end (`watch`). */
   private watching = false;
@@ -643,7 +649,11 @@ export class ArmadaVessel extends DurableObject<Env> {
    *  slot is taking waits for that take, and the object makes INPUTS_AT_ONCE takes at a time over all its slots, as
    *  at boot. One R2 no longer holds fails the vessel, as at boot. */
   private async takeIn(container: Container, inputs: readonly Input[]): Promise<void> {
-    await Promise.all(inputs.map(async (input) => {
+    if (inputs.length === 0) return;
+    this.takingDir ??= must(container, 'the taking directory', ['/bin/sh', '-c', TAKING], { ms: EXEC_MS });
+    await this.takingDir;
+    // Every take of the claim settled before a failure fails the vessel: none still runs as its container is cleaned up.
+    const taken = await Promise.allSettled(inputs.map(async (input) => {
       const taking = this.taken.get(input.key) ?? this.within(async () => {
         const archive = await this.env.ARTIFACTS.get(input.key);
 
@@ -660,15 +670,21 @@ export class ArmadaVessel extends DurableObject<Env> {
         await taking;
       } catch (cause) {
         this.taken.delete(input.key);
+        this.takeFailed ??= cause;
 
         throw cause;
       }
     }));
+    const failed = taken.find((each) => each.status === 'rejected');
+
+    if (failed !== undefined) throw failed.reason;
   }
 
-  /** `work` once fewer than INPUTS_AT_ONCE takes run (`takeIn`), counted until it ends. */
+  /** `work` once fewer than INPUTS_AT_ONCE takes run (`takeIn`), counted until it ends; refused once a take failed. */
   private async within(work: () => Promise<void>): Promise<void> {
     while (this.taking >= INPUTS_AT_ONCE) await new Promise<void>((resolve) => { this.waitingToTake.push(resolve); });
+
+    if (this.takeFailed !== undefined) throw new Error('a take before it failed', { cause: this.takeFailed });
     this.taking += 1;
 
     try {
