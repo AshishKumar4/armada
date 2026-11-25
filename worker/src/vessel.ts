@@ -683,7 +683,7 @@ export class ArmadaVessel extends DurableObject<Env> {
 
   /** `work` once fewer than INPUTS_AT_ONCE takes run (`takeIn`), counted until it ends; refused once a take failed. */
   private async within(work: () => Promise<void>): Promise<void> {
-    while (this.taking >= INPUTS_AT_ONCE) await new Promise<void>((resolve) => { this.waitingToTake.push(resolve); });
+    while (this.takeFailed === undefined && this.taking >= INPUTS_AT_ONCE) await new Promise<void>((resolve) => { this.waitingToTake.push(resolve); });
 
     if (this.takeFailed !== undefined) throw new Error('a take before it failed', { cause: this.takeFailed });
     this.taking += 1;
@@ -691,8 +691,10 @@ export class ArmadaVessel extends DurableObject<Env> {
     try {
       await work();
     } catch (cause) {
-      // Said before the next waiter wakes, so it starts no take.
+      // Said before any waiter wakes, so none starts a take; every one wakes to be refused, none left waiting.
       this.takeFailed ??= cause;
+
+      for (const wake of this.waitingToTake.splice(0)) wake();
 
       throw cause;
     } finally {

@@ -381,7 +381,8 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
     // Each archive piped in as root's alone (`pipeIn`'s secret), under TAKING_DIR made root's alone first, so no task
     // beside it changes it or its members before they are unpacked read-only.
     const owned = taken.execs.filter((argv) => argv[3] === 'pipe-in' && (argv[4] ?? '').startsWith(TAKING_DIR)).map((argv) => (argv[2] ?? '').includes('chown'));
-    const privateFirst = taken.execs.findIndex((argv) => argv[2] === TAKING) < taken.execs.findIndex((argv) => argv[3] === 'pipe-in' && (argv[4] ?? '').startsWith(TAKING_DIR));
+    const made = taken.execs.findIndex((argv) => argv[2] === TAKING);
+    const privateFirst = made >= 0 && made < taken.execs.findIndex((argv) => argv[3] === 'pipe-in' && (argv[4] ?? '').startsWith(TAKING_DIR));
     const missing = await run(0, { claimed: { inputs }, held: [inputs[0]?.key ?? ''] });
 
     expect({
@@ -416,7 +417,8 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
   });
 
   test('takes none after one fails: the vessel fails naming it, no take queued behind the ones started reading R2', async () => {
-    const many = Array.from({ length: 40 }, (_, index) => ({ job: shards, index, key: `jobs/${shards}/tasks/${String(index)}/v1.1/artifacts.tar.gz` }));
+    // More than twice INPUTS_AT_ONCE: every take queued behind the ones started is refused, none left waiting.
+    const many = Array.from({ length: 80 }, (_, index) => ({ job: shards, index, key: `jobs/${shards}/tasks/${String(index)}/v1.1/artifacts.tar.gz` }));
     let reads = 0;
 
     const reading = async (key: string) => {
@@ -445,17 +447,18 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
         Bun.spawnSync(['tar', '-czf', archive, '-C', join(scratch, 'source'), '.']);
       };
 
-      Bun.spawnSync(['mkdir', '-p', join(scratch, 'source'), join(scratch, 'taking')]);
+      Bun.spawnSync(['mkdir', '-p', join(scratch, 'source')]);
+      Bun.spawnSync(['install', '-d', '-m', '700', join(scratch, 'taking')]);
       pack('shard 0');
       const first = Bun.spawnSync(['/bin/sh', '-c', UNPACK_INPUT, 'unpack-input', archive, into], { stderr: 'pipe' }).exitCode;
 
       pack('shard 0, again');
       const again = Bun.spawnSync(['/bin/sh', '-c', UNPACK_INPUT, 'unpack-input', archive, into], { stderr: 'pipe' }).exitCode;
       const listed = Bun.spawnSync(['find', scratch, '-not', '-path', `${join(scratch, 'source')}*`], { stdout: 'pipe' }).stdout.toString().trim().split('\n').map((path) => path.slice(scratch.length)).toSorted();
-      const mode = Bun.spawnSync(['stat', '-c', '%a', join(into, 'part.json')], { stdout: 'pipe' }).stdout.toString().trim();
+      const mode = Bun.spawnSync(['stat', '-c', '%a', join(into, 'part.json'), join(scratch, 'taking')], { stdout: 'pipe' }).stdout.toString().trim().split('\n');
 
       expect({ first, again, listed, mode, read: readFileSync(join(into, 'part.json'), 'utf8') }).toEqual({
-        first: 0, again: 0, listed: ['', '/inputs', `/inputs/${shards}`, `/inputs/${shards}/0`, `/inputs/${shards}/0/part.json`, '/taking'], mode: '755', read: 'shard 0',
+        first: 0, again: 0, listed: ['', '/inputs', `/inputs/${shards}`, `/inputs/${shards}/0`, `/inputs/${shards}/0/part.json`, '/taking'], mode: ['755', '700'], read: 'shard 0',
       });
     } finally {
       rmSync(scratch, { recursive: true, force: true });
