@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { INPUTS_DIR, type Boot, type Cpu, type Host, type Outcome } from '../../src/protocol';
-import { argvOf, CPU_INFO, INACTIVITY_MS, KEEP_MASK, MASK, MASK_VALUES, resumeArchive, STOPPED, TAKING_DIR, TASK_GROUP, UNPACK_INPUT, unpackInputs, usageOf } from '../src/container';
+import { argvOf, CPU_INFO, INACTIVITY_MS, KEEP_MASK, MASK, MASK_VALUES, resumeArchive, STOPPED, TAKING, TAKING_DIR, TASK_GROUP, UNPACK_INPUT, unpackInputs, usageOf } from '../src/container';
 import { ArmadaFleet } from '../src/fleet';
 import type { Claim, Gang } from '../src/job';
 import { GANG_DOWN, GANG_UP, RELAY_LOG, RELAY_PY } from '../src/relay';

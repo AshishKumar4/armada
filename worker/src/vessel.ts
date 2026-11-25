@@ -652,6 +652,7 @@ export class ArmadaVessel extends DurableObject<Env> {
     if (inputs.length === 0) return;
     this.takingDir ??= must(container, 'the taking directory', ['/bin/sh', '-c', TAKING], { ms: EXEC_MS });
     await this.takingDir;
+
     // Every take of the claim settled before a failure fails the vessel: none still runs as its container is cleaned up.
     const taken = await Promise.allSettled(inputs.map(async (input) => {
       const taking = this.taken.get(input.key) ?? this.within(async () => {
@@ -670,11 +671,11 @@ export class ArmadaVessel extends DurableObject<Env> {
         await taking;
       } catch (cause) {
         this.taken.delete(input.key);
-        this.takeFailed ??= cause;
 
         throw cause;
       }
     }));
+
     const failed = taken.find((each) => each.status === 'rejected');
 
     if (failed !== undefined) throw failed.reason;
@@ -689,6 +690,11 @@ export class ArmadaVessel extends DurableObject<Env> {
 
     try {
       await work();
+    } catch (cause) {
+      // Said before the next waiter wakes, so it starts no take.
+      this.takeFailed ??= cause;
+
+      throw cause;
     } finally {
       this.taking -= 1;
       this.waitingToTake.shift()?.();
