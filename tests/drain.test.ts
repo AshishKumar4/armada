@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { derivedOf } from '../src/contract';
 import { clientRefusal, DRIVER, drainReasons, OLDEST_CLIENT, PROTOCOL, type Health } from '../src/protocol';
 
+/** A deployed Worker's health: this version's wire, floor, driver and interface, but where `fields` say otherwise. */
+const health = (fields: Partial<Health>): Health => ({ ok: true, driver: DRIVER, protocol: PROTOCOL, oldest: OLDEST_CLIENT, vcpus: 1, jobs: 0, contract: 'this', ...fields });
+
 const MINUTE = 60_000;
 
 /** A deployed version whose open jobs finish after `finishing` asks of the drain (never, where null), every call kept
@@ -142,8 +145,6 @@ describe('a deploy drains the deployed version for a bound at most', () => {
 });
 
 describe('a deploy says why it drains', () => {
-  const health = (fields: Partial<Health>): Health => ({ ok: true, driver: DRIVER, protocol: PROTOCOL, oldest: OLDEST_CLIENT, vcpus: 1, jobs: 0, contract: 'this', ...fields });
-
   test('one reason for each way the deployed Worker differs, none where this one takes over its jobs', () => {
     expect([
       drainReasons(health({}), false, 'this').length,
@@ -194,8 +195,6 @@ describe('the open jobs are read whole or not at all', () => {
 // 2026-11-18: the deploy re-keyed a pinned job's environment behind the same types, and every job of the pinned
 // client was refused mid-job until it moved.
 describe('a deploy whose clients derive differently', () => {
-  const health = (fields: Partial<Health>): Health => ({ ok: true, driver: DRIVER, protocol: PROTOCOL, oldest: OLDEST_CLIENT, vcpus: 1, jobs: 0, contract: 'this', ...fields });
-
   test('is refused while its wire still serves the clients that derive it the earlier way, and goes on once it does not', () => {
     const deployed = health({ derived: 'a'.repeat(64), oldest: OLDEST_CLIENT });
 

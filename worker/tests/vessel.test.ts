@@ -446,7 +446,7 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
 describe('a task a recall may have preempted (#4544)', () => {
   test('reads R2 for its kept artifacts, and deletes them once answered, only where its claim says a recall preempted it', async () => {
     const key = resumeKey(spec.jobId, 0);
-    const reads: { readonly preempted: string[]; readonly fresh: string[] } = { preempted: [], fresh: [] };
+    const reads = { preempted: new Array<string>(), fresh: new Array<string>() };
     const preempted = await run(0, { claimed: { resume: true }, held: [key], reading: async (read) => { reads.preempted.push(read); } });
     const fresh = await run(0, { held: [key], reading: async (read) => { reads.fresh.push(read); } });
 
