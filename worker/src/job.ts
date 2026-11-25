@@ -25,7 +25,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as v from 'valibot';
 import {
-  ANSWER_PATH, ARTIFACTS_PATH, BootSchema, INPUTS_DIR, BUNDLE_PATH, cpuLabel, JobSpecSchema, PY_BUNDLE_PATH, environmentKey, lineageKey, failureTail, gangOf, GANG_START_SECONDS, hostLabel, JOB_LEASE_SECONDS, JOB_RENEWAL_SECONDS, MAX_TASKS, OUT_PATH, OutcomeSchema, refusal, SIZES, TaskSchema, tasksMemoryOf, weightOf, workdirOf,
+  ANSWER_PATH, ARTIFACTS_PATH, BootSchema, INPUTS_DIR, BUNDLE_PATH, cpuLabel, JobSpecSchema, PY_BUNDLE_PATH, environmentKey, lineageKey, failureTail, gangOf, GANG_START_SECONDS, hostLabel, JOB_LEASE_SECONDS, JOB_RENEWAL_SECONDS, MAX_TASKS, OUT_PATH, OutcomeSchema, refusal, SIZES, takes, TaskSchema, tasksMemoryOf, weightOf, workdirOf,
   type Boot, type Cpu, type Host, type JobSpec, type JobStatus, type Outcome, type Size, type Task, type TaskStatus, type VesselRow,
 } from '../../src/protocol';
 import { answer, keep, type CacheScope } from './cache';
@@ -590,19 +590,22 @@ export class ArmadaJob extends DurableObject<Env> {
   /** Where task `index`'s `leaf` file is read from: the cached output, for a task answered from the cache; else the
    *  files of its kept run, the run its outcome names, or none for a task with no outcome yet. An output its outcome
    *  carries alone (`Outcome.inline`) is that text; a log its job did not keep (`JobSpec.logs`) is none. */
-  async fileOf(index: number, leaf: 'output' | 'log' | 'artifacts'): Promise<string | { readonly inline: string } | null> {
+  async fileOf(index: number, leaf: 'output' | 'log' | 'artifacts'): Promise<{ readonly key: string } | { readonly inline: string } | null> {
     const cached = leaf === 'output' ? await this.ctx.storage.get<string>(`cached:${String(index)}`) : undefined;
 
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return { key: cached };
     const id = (await this.ctx.storage.get<string>('id')) ?? '';
     const [last] = this.sql.exec<{ outcome: string }>(`SELECT outcome FROM events WHERE json_extract(outcome, '$.index') = ? ORDER BY seq DESC LIMIT 1`, index).toArray();
 
     if (last === undefined) return null;
     const outcome = v.parse(OutcomeSchema, JSON.parse(last.outcome));
 
-    if (leaf === 'output' && outcome.inline === true) return { inline: outcome.value ?? '' };
+    // No output kept (a gang's rank's other than 0's) is none; one its outcome carries alone is that text.
+    if (leaf === 'output' && !outcome.output) return null;
 
-    return leaf === 'log' && outcome.log === false ? null : runKey(id, index, outcome, leaf);
+    if (leaf === 'output' && outcome.inline === true) return outcome.value === undefined ? null : { inline: outcome.value };
+
+    return leaf === 'log' && outcome.log === false ? null : { key: runKey(id, index, outcome, leaf) };
   }
 
   /** Tasks reserved for a cache read this object is not making: one an earlier start of it was, cut off. They go back
@@ -1106,7 +1109,7 @@ export class ArmadaJob extends DurableObject<Env> {
     const task = v.parse(TaskSchema, JSON.parse(stored));
     const preempted = this.sql.exec<{ preempted: number | null }>('SELECT preempted FROM tasks WHERE idx = ?', index).one().preempted === 1;
     const named = spec.inputsAt === 'task' ? task.inputs ?? [] : [];
-    const inputs = (this.inputRuns ?? []).filter((run) => named.includes(run.job) || named.includes(`${run.job}/${String(run.index)}`));
+    const inputs = (this.inputRuns ?? []).filter((run) => takes(named, run.job, run.index));
 
     const common = {
       ...commandEnv(spec.recipe, own), ARMADA_ITEM: JSON.stringify(task.item) ?? 'null', ARMADA_INDEX: String(index), ARMADA_ATTEMPT: String(attempt),
@@ -1225,7 +1228,7 @@ export class ArmadaJob extends DurableObject<Env> {
     const id = (await this.ctx.storage.get<string>('id')) ?? '';
     const scope = { bundle: spec.run.bundle, task: spec.run.id, environment: (await this.ctx.storage.get<string>('key')) ?? '' };
 
-    const output = outcome.inline === true ? { inline: outcome.value ?? '' } : runKey(id, outcome.index, outcome, 'output');
+    const output = outcome.inline === true ? { inline: outcome.value ?? '' } : { key: runKey(id, outcome.index, outcome, 'output') };
 
     await keep(this.env.ARTIFACTS, scope, { item, days: spec.cache.days, output, marker: outcome.answer });
   }
@@ -1288,7 +1291,7 @@ export class ArmadaJob extends DurableObject<Env> {
     const world = Number(this.sql.exec('SELECT COUNT(*) AS n FROM members WHERE idx = ?', outcome.index).one()['n']);
 
     if (outcome.kind !== 'exited' || outcome.exitCode !== 0) {
-      return rank === 0 ? outcome : { ...outcome, output: false, value: undefined, answer: undefined, artifacts: undefined, tail: `rank ${String(rank)} of ${String(world)}:\n${outcome.tail}` };
+      return rank === 0 ? outcome : { ...outcome, output: false, value: undefined, inline: undefined, answer: undefined, artifacts: undefined, tail: `rank ${String(rank)} of ${String(world)}:\n${outcome.tail}` };
     }
 
     const done = this.sql.exec<{ outcome: string }>(`SELECT outcome FROM members WHERE idx = ? AND state = 'done' ORDER BY rank`, outcome.index).toArray();

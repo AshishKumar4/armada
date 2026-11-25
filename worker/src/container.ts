@@ -153,19 +153,24 @@ for archive in '${dir}'/*/*.tar.gz; do
 done
 chmod -R a+rX,go-w '${dir}'`;
 
-/** As root, before a task that names it starts (`JobSpec.inputsAt` of `task`): the one archive `$1`,
- *  `<job>/<index>.tar.gz`, unpacked into `<job>/<index>` whole or not at all, beside the slots' tasks that read the
- *  others; nothing where an earlier take left it unpacked. */
+/** Where a task's input is taken in (`UNPACK_INPUT`), apart from the inputs the slots' tasks read: as root, on the
+ *  inputs' own filesystem, so a whole one moves into place in one rename. */
+export const TAKING_DIR = `${STATE}/taking`;
+
+/** As root, before a task that names it starts (`JobSpec.inputsAt` of `task`): the one archive `$1` (root's alone,
+ *  under TAKING_DIR, so no task beside it changes it first) unpacked beside it, then moved whole to `$2`, where
+ *  the tasks beside it read the others: none sees it half unpacked. Nothing where an earlier take put it there. */
 export const UNPACK_INPUT = `set -eu
-archive="$1"
-into="\${archive%.tar.gz}"
-if [ -d "$into" ]; then rm -f "$archive"; exit 0; fi
-rm -rf "$into.part"
-mkdir -p "$into.part"
-tar --no-same-owner -xzf "$archive" -C "$into.part"
+archive="$1" into="$2"
+part="\${archive%.tar.gz}"
+if [ -d "$into" ]; then rm -rf "$archive" "$part"; exit 0; fi
+rm -rf "$part"
+mkdir -p "$part"
+tar --no-same-owner -xzf "$archive" -C "$part"
 rm -f "$archive"
-chmod -R a+rX,go-w "$into.part"
-mv "$into.part" "$into"`;
+chmod -R a+rX,go-w "$part"
+mkdir -p "$(dirname "$into")"
+mv -T "$part" "$into" 2>/dev/null || { [ -d "$into" ] && rm -rf "$part"; }`;
 
 /** As the user: the pack at /armada/pack into the checkout's repository (a new one while preparing), then its boundary,
  *  the arguments after the commit, marked shallow, and of what was marked before only the commits still lacking a

@@ -333,7 +333,8 @@ class TaskDrawer {
       outcome?.value === undefined ? null : h('div', {}, h('p', { class: 'section-label' }, 'Output'), h('pre', { class: 'code' }, outcome.value)),
       outcome === undefined || outcome.tail === '' ? null : h('div', {}, h('p', { class: 'section-label' }, 'End of its log'), h('pre', { class: 'code' }, outcome.tail)),
       outcome === undefined ? null : h('div', { class: 'button-row' },
-        h('button', { class: 'button', type: 'button', onclick: () => { this.log.show(job, index); } }, icon('log'), 'Whole log'),
+        // A run its job keeps no log of (`JobSpec.logs`) has only its tail, shown above.
+        outcome.log === false ? null : h('button', { class: 'button', type: 'button', onclick: () => { this.log.show(job, index); } }, icon('log'), 'Whole log'),
         outcome.output ? h('button', { class: 'button', type: 'button', onclick: fetched(`/jobs/${job}/tasks/${String(index)}/output`, `${job}-${String(index)}.out`) }, icon('download'), 'Output') : null,
         outcome.artifacts === true ? h('button', { class: 'button', type: 'button', onclick: fetched(`/jobs/${job}/tasks/${String(index)}/artifacts`, `${job}-${String(index)}-artifacts.tar.gz`) }, icon('download'), 'Artifacts') : null),
       this.problem);

@@ -10,7 +10,7 @@ import { uploadPack } from '../src/packs';
 import { parseConfig } from '../src/config';
 import { deploymentConfig, fleetCap } from '../src/deploy';
 import { grade, rowName, taskName, underExit, type TaskAnswer } from '../src/grade';
-import { DRIVER, environmentKey, HostSchema, JsonSchema, PACKER, PROTOCOL, errorOf, fill, fitSize, itemValues, tasksMemoryOf, JobSpecSchema, MAX_ARGUMENT_BYTES, MAX_INPUT_JOBS, MAX_INPUT_RUNS, medians, mustDrain, RecipeSchema, recordSamples, refusal, servedFloor, usageOf, weightOf, type Health, type Host, type Json, type Outcome, type Recipe } from '../src/protocol';
+import { DRIVER, environmentKey, OLDEST_CLIENT, HostSchema, JsonSchema, PACKER, PROTOCOL, errorOf, fill, fitSize, itemValues, tasksMemoryOf, JobSpecSchema, MAX_ARGUMENT_BYTES, MAX_INPUT_JOBS, MAX_INPUT_RUNS, medians, mustDrain, RecipeSchema, recordSamples, refusal, servedFloor, usageOf, weightOf, type Health, type Host, type Json, type Outcome, type Recipe } from '../src/protocol';
 import { Armada, PACK_PART, READ_OUTAGE_MS, Unreachable } from '../src/sdk';
 import { fakeFetch, git, scratchEnv } from './fakes';
 
@@ -302,21 +302,21 @@ describe('a deploy', () => {
 
   test('drains only what this Worker could not take over: forced, unanswering, newer, below the floor, other driver, other interface', () => {
     expect([
-      mustDrain(health(PROTOCOL, 3), true, 'this'),
+      mustDrain(health(PROTOCOL, OLDEST_CLIENT), true, 'this'),
       mustDrain(null, false, 'this'),
-      mustDrain(health(PROTOCOL + 1, 3), false, 'this'),
-      mustDrain(health(PROTOCOL - 1, 2), false, 'this'),
-      mustDrain(health(PROTOCOL - 1), false, 'this'),
-      mustDrain(health(PROTOCOL), false, 'this'),
-      mustDrain(health(PROTOCOL, 3), false, 'this'),
-      mustDrain(health(PROTOCOL - 1, 3, 1), false, 'this'),
+      mustDrain(health(PROTOCOL + 1, OLDEST_CLIENT), false, 'this'),
+      mustDrain(health(PROTOCOL - 1, OLDEST_CLIENT - 1), false, 'this'),
+      mustDrain(health(PROTOCOL - 1, OLDEST_CLIENT), false, 'this'),
+      mustDrain(health(PROTOCOL, OLDEST_CLIENT + 1), false, 'this'),
+      mustDrain(health(PROTOCOL, OLDEST_CLIENT), false, 'this'),
+      mustDrain(health(PROTOCOL - 1, OLDEST_CLIENT, 1), false, 'this'),
       // Serves every client this one does, but its objects call each other by another interface, or one it does not
       // say: armada-dew3's redeploy of 2026-10-12, taken over, lost its fleet's holds to the old objects.
-      mustDrain(health(PROTOCOL - 1, 3, DRIVER, 'earlier'), false, 'this'),
-      mustDrain({ ...health(PROTOCOL - 1, 3), contract: undefined }, false, 'this'),
+      mustDrain(health(PROTOCOL - 1, OLDEST_CLIENT, DRIVER, 'earlier'), false, 'this'),
+      mustDrain({ ...health(PROTOCOL - 1, OLDEST_CLIENT), contract: undefined }, false, 'this'),
       // Driver 2 wrote its containers' relay without 'f' (RELAY_PY, which the contract's fingerprint does not cover), and
       // its Durable Objects keep running for minutes after a takeover, so a gang's next join could mix old and new vessels.
-      mustDrain(health(PROTOCOL, 3, 2), false, 'this'),
+      mustDrain(health(PROTOCOL, OLDEST_CLIENT, 2), false, 'this'),
     ]).toEqual([true, true, true, true, false, false, false, true, true, true, true]);
   });
 

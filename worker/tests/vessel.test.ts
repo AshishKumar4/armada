@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { INPUTS_DIR, type Boot, type Cpu, type Host, type Outcome } from '../../src/protocol';
-import { argvOf, CPU_INFO, INACTIVITY_MS, KEEP_MASK, MASK, MASK_VALUES, resumeArchive, STOPPED, TASK_GROUP, UNPACK_INPUT, unpackInputs, usageOf } from '../src/container';
+import { argvOf, CPU_INFO, INACTIVITY_MS, KEEP_MASK, MASK, MASK_VALUES, resumeArchive, STOPPED, TAKING_DIR, TASK_GROUP, UNPACK_INPUT, unpackInputs, usageOf } from '../src/container';
 import { ArmadaFleet } from '../src/fleet';
 import type { Claim, Gang } from '../src/job';
 import { GANG_DOWN, GANG_UP, RELAY_LOG, RELAY_PY } from '../src/relay';
@@ -21,7 +21,7 @@ const spec: VesselSpec = {
 };
 
 /** A job with `count` tasks to hand out, each `claim` under its own index: each claim after them gets none. */
-function once(claim: Claim, count = 1) {
+function once(claim: Claim, count = 1, more: (index: number) => Partial<Claim> = () => ({})) {
   const given = { done: false, claims: 0 };
 
   return {
@@ -31,7 +31,7 @@ function once(claim: Claim, count = 1) {
       given.claims += 1;
       given.done = given.claims >= count;
 
-      return { ...claim, index: given.claims - 1 };
+      return { ...claim, ...more(given.claims - 1), index: given.claims - 1 };
     },
   };
 }
@@ -73,15 +73,19 @@ interface Run {
   /** What its claims say besides (`Claim.resume`, `Claim.inputs`), the exit its task makes, and which runs its job
    *  keeps the log of (`JobSpec.logs`). */
   readonly claimed?: Partial<Pick<Claim, 'resume' | 'inputs' | 'secrets'>>;
+  /** What each claim says besides, by its index, where they differ. */
+  readonly claimedOf?: (index: number) => Partial<Pick<Claim, 'inputs'>>;
   readonly exit?: number;
   readonly logs?: VesselSpec['logs'];
+  /** The tasks its container runs at once (`VesselSpec.slots`). */
+  readonly slots?: number;
 }
 
 /** A task through a vessel whose waits the platform loses `lost` times before the task's exit is read. */
 async function run(lost: number, {
   argv: words = ['true'], env = {}, usage = { exitCode: 0, stdout: '' }, out, stopping = '', launched, packed = false, pack, gang, startAllowed = true, marker, tasks = 1,
   fleet = { acquire: async () => 'held', release: async () => undefined, renews: async () => true, beat: async () => null }, cpu, cpuinfo = '', pending = 0, timeout = spec.timeout, deadlineAt,
-  inputs, held = [], reading, protects = false, claimed = {}, exit = 0, logs,
+  inputs, held = [], reading, protects = false, claimed = {}, claimedOf, exit = 0, logs, slots,
 }: Run = {}) {
   const completed: Outcome[] = [];
   // The exit code each answer was weighed by against another copy's (`ArmadaJob.accept`).
@@ -94,7 +98,7 @@ async function run(lost: number, {
   const started: { name: string; index: number; attempt: number; afterLaunch: boolean; stored: boolean }[] = [];
   // Each word that the fleet took the vessel's container for a job of a higher priority: whether it was gone.
   const preempted: boolean[] = [];
-  const task = once({ index: 0, attempt: 1, argv: [...words], env: { ...env }, secrets: [], duplicate: false, gang, ...claimed }, tasks);
+  const task = once({ index: 0, attempt: 1, argv: [...words], env: { ...env }, secrets: [], duplicate: false, gang, ...claimed }, tasks, claimedOf);
   let retired = false;
   let waits = 0;
 
@@ -172,7 +176,7 @@ async function run(lost: number, {
 
   const vessel = new ArmadaVessel(stored.ctx, world({ JOB: namespace(() => job), ARTIFACTS: artifacts, FLEET: namespace(() => fleet) }));
 
-  await vessel.begin({ ...spec, output: out !== undefined, bundle: marker === undefined ? null : 'd'.repeat(64), cpu, timeout, deadlineAt, inputs, logs });
+  await vessel.begin({ ...spec, output: out !== undefined, bundle: marker === undefined ? null : 'd'.repeat(64), cpu, timeout, deadlineAt, inputs, logs, slots });
 
   // An object the runtime restarted under its task finds that task, launched `launched` ms before it started, in
   // storage.
@@ -373,39 +377,65 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
   test('takes in each input a task names before launching it, once a container however many tasks name it; fails naming one R2 no longer holds', async () => {
     const reads: string[] = [];
     const taken = await run(0, { tasks: 2, claimed: { inputs }, held: inputs.map((input) => input.key), reading: async (key) => { reads.push(key); } });
-    const unpacks = taken.execs.flatMap((argv, at) => argv[3] === 'unpack-input' ? [{ archive: argv[4], at }] : []);
+    const unpacks = taken.execs.flatMap((argv, at) => argv[3] === 'unpack-input' ? [{ archive: argv[4], into: argv[5], at }] : []);
+    // Each archive piped in as root's alone (`pipeIn`'s secret), so no task beside it changes it before it is unpacked.
+    const owned = taken.execs.filter((argv) => argv[3] === 'pipe-in' && (argv[4] ?? '').startsWith(TAKING_DIR)).map((argv) => (argv[2] ?? '').includes('chown'));
     const missing = await run(0, { claimed: { inputs }, held: [inputs[0]?.key ?? ''] });
 
     expect({
-      exits: taken.exits, reads: reads.filter((key) => key.startsWith('jobs/')), unpacked: unpacks.map(({ archive }) => archive), launched: taken.execs.findIndex((argv) => argv[3] === 'launch') > Math.max(...unpacks.map(({ at }) => at)),
+      exits: taken.exits, reads: reads.filter((key) => key.startsWith('jobs/')), unpacked: unpacks.map(({ archive, into }) => [archive, into]), owned,
+      launched: taken.execs.findIndex((argv) => argv[3] === 'launch') > Math.max(...unpacks.map(({ at }) => at)),
       missing: [missing.exits, missing.failed],
     }).toEqual({
-      exits: [0, 0], reads: inputs.map((input) => input.key), unpacked: inputs.map((input) => `${INPUTS_DIR}/${shards}/${String(input.index)}.tar.gz`), launched: true,
+      exits: [0, 0], reads: inputs.map((input) => input.key), owned: [false, false], launched: true,
+      unpacked: inputs.map((input) => [`${TAKING_DIR}/${shards}.${String(input.index)}.tar.gz`, `${INPUTS_DIR}/${shards}/${String(input.index)}`]),
       missing: [[], [`the artifacts of task 2 of job ${shards} are not in R2: a job's artifacts expire 7 days after they are written`]],
     });
   });
 
-  test('has an archive unpacked whole into its own directory, read-only to its tasks, the archive gone; one unpacked before stays as it was', () => {
+  test('takes INPUTS_AT_ONCE at a time over all its slots, the claims beside each other naming others or the same, each once', async () => {
+    const many = Array.from({ length: 80 }, (_, index) => ({ job: shards, index, key: `jobs/${shards}/tasks/${String(index)}/v1.1/artifacts.tar.gz` }));
+    const reads = { now: 0, most: 0, each: new Map<string, number>() };
+
+    const reading = async (key: string) => {
+      reads.each.set(key, (reads.each.get(key) ?? 0) + 1);
+      reads.now += 1;
+      reads.most = Math.max(reads.most, reads.now);
+      await Bun.sleep(1);
+      reads.now -= 1;
+    };
+
+    // Two slots at once: the first claims 0-49, the second 30-79, the third 0-79 again.
+    const ranges = [[0, 50], [30, 80], [0, 80]] as const;
+    const taken = await run(0, { slots: 2, tasks: 3, claimedOf: (index) => ({ inputs: many.slice(...ranges[index] ?? [0, 0]) }), held: many.map((input) => input.key), reading });
+    const counts = [...reads.each.entries()].filter(([key]) => key.startsWith('jobs/')).map(([, count]) => count);
+
+    expect({ exits: taken.exits, most: reads.most, taken: counts.length, once: counts.every((count) => count === 1) }).toEqual({ exits: [0, 0, 0], most: INPUTS_AT_ONCE, taken: 80, once: true });
+  });
+
+  test('has an archive unpacked apart from the inputs, then moved whole into its own directory, read-only to its tasks, nothing left behind; one taken before stays as it was', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'armada-input-'));
 
     try {
-      const archive = join(scratch, 'inputs', shards, '0.tar.gz');
+      const archive = join(scratch, 'taking', `${shards}.0.tar.gz`);
+      const into = join(scratch, 'inputs', shards, '0');
+
       const pack = (text: string) => {
         writeFileSync(join(scratch, 'source', 'part.json'), text);
         Bun.spawnSync(['tar', '-czf', archive, '-C', join(scratch, 'source'), '.']);
       };
 
-      Bun.spawnSync(['mkdir', '-p', join(scratch, 'source'), join(scratch, 'inputs', shards)]);
+      Bun.spawnSync(['mkdir', '-p', join(scratch, 'source'), join(scratch, 'taking')]);
       pack('shard 0');
-      const first = Bun.spawnSync(['/bin/sh', '-c', UNPACK_INPUT, 'unpack-input', archive], { stderr: 'pipe' }).exitCode;
+      const first = Bun.spawnSync(['/bin/sh', '-c', UNPACK_INPUT, 'unpack-input', archive, into], { stderr: 'pipe' }).exitCode;
 
       pack('shard 0, again');
-      const again = Bun.spawnSync(['/bin/sh', '-c', UNPACK_INPUT, 'unpack-input', archive], { stderr: 'pipe' }).exitCode;
-      const listed = Bun.spawnSync(['find', join(scratch, 'inputs')], { stdout: 'pipe' }).stdout.toString().trim().split('\n').map((path) => path.slice(scratch.length)).toSorted();
-      const mode = Bun.spawnSync(['stat', '-c', '%a', join(scratch, 'inputs', shards, '0', 'part.json')], { stdout: 'pipe' }).stdout.toString().trim();
+      const again = Bun.spawnSync(['/bin/sh', '-c', UNPACK_INPUT, 'unpack-input', archive, into], { stderr: 'pipe' }).exitCode;
+      const listed = Bun.spawnSync(['find', scratch, '-not', '-path', `${join(scratch, 'source')}*`], { stdout: 'pipe' }).stdout.toString().trim().split('\n').map((path) => path.slice(scratch.length)).toSorted();
+      const mode = Bun.spawnSync(['stat', '-c', '%a', join(into, 'part.json')], { stdout: 'pipe' }).stdout.toString().trim();
 
-      expect({ first, again, listed, mode, read: readFileSync(join(scratch, 'inputs', shards, '0', 'part.json'), 'utf8') }).toEqual({
-        first: 0, again: 0, listed: ['/inputs', `/inputs/${shards}`, `/inputs/${shards}/0`, `/inputs/${shards}/0/part.json`], mode: '644', read: 'shard 0',
+      expect({ first, again, listed, mode, read: readFileSync(join(into, 'part.json'), 'utf8') }).toEqual({
+        first: 0, again: 0, listed: ['', '/inputs', `/inputs/${shards}`, `/inputs/${shards}/0`, `/inputs/${shards}/0/part.json`, '/taking'], mode: '644', read: 'shard 0',
       });
     } finally {
       rmSync(scratch, { recursive: true, force: true });
@@ -414,15 +444,15 @@ describe('a vessel whose job takes its inputs by task (`JobSpec.inputsAt`)', () 
 });
 
 describe('a task a recall may have preempted (#4544)', () => {
-  test('reads R2 for its kept artifacts only where its claim says a recall preempted it, and starts with them there', async () => {
+  test('reads R2 for its kept artifacts, and deletes them once answered, only where its claim says a recall preempted it', async () => {
     const key = resumeKey(spec.jobId, 0);
-    const reads = { preempted: [] as string[], fresh: [] as string[] };
+    const reads: { readonly preempted: string[]; readonly fresh: string[] } = { preempted: [], fresh: [] };
     const preempted = await run(0, { claimed: { resume: true }, held: [key], reading: async (read) => { reads.preempted.push(read); } });
     const fresh = await run(0, { held: [key], reading: async (read) => { reads.fresh.push(read); } });
-    const launched = (taken: typeof fresh) => taken.envs[taken.execs.findIndex((argv) => argv[3] === 'launch')]?.['ARMADA_RESUME'] !== undefined;
 
-    expect({ reads, piped: [preempted.piped.has(resumeArchive(0)), fresh.piped.has(resumeArchive(0))], resumed: [launched(preempted), launched(fresh)] })
-      .toEqual({ reads: { preempted: [key], fresh: [] }, piped: [true, false], resumed: [true, false] });
+    // Its answer kept, the resume it started with is deleted; a task no recall preempted has none to delete.
+    expect({ reads, piped: [preempted.piped.has(resumeArchive(0)), fresh.piped.has(resumeArchive(0))], left: [preempted.stored.has(key), fresh.stored.has(key)] })
+      .toEqual({ reads: { preempted: [key], fresh: [] }, piped: [true, false], left: [false, true] });
   });
 });
 

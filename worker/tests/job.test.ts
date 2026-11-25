@@ -1855,6 +1855,17 @@ describe('a gang task', () => {
       .toEqual({ early: 0, outcomes: [['v1', 0, 'v1 said this', true], ['v2', 3, 'rank 1 of 2:\nv2 said this', false]], stillRank0: false });
   });
 
+  test('lands a failing rank\'s outcome with no output, though that rank wrote one small enough to ride in it: its job serves none', async () => {
+    const { job: red } = await job(gang(2));
+
+    await formed(red, ['v1', 'v2']);
+    await land(red, 'v2', 0, { exitCode: 3, output: true, value: 'rank 1 wrote this', inline: true });
+    const [landed] = (await red.events(0)).events.map((event) => event.outcome);
+
+    expect({ output: landed?.output, value: landed?.value, inline: landed?.inline, served: await red.fileOf(0, 'output') })
+      .toEqual({ output: false, value: undefined, inline: undefined, served: null });
+  });
+
   test('is lost when fewer vessels are left than its ranks and no replacement may start, while the rest of the job runs on', async () => {
     const plain = ['a', 'b', 'c', 'd'].map((name) => ({ item: { name, weight: 1 }, argv: ['true'] }));
     const { job: lossy, begun } = await job({ recipe: {}, items: [...plain, { item: { gang: 2 }, argv: ['true'] }], run: { kind: 'command' }, pool: 2 });

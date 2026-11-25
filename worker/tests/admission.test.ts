@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import * as v from 'valibot';
 import { Armada } from '../../src/sdk';
-import { JOB_LEASE_SECONDS, MAX_INPUT_JOBS, PROTOCOL } from '../../src/protocol';
+import { JOB_LEASE_SECONDS, MAX_INPUT_JOBS, OLDEST_CLIENT, PROTOCOL } from '../../src/protocol';
 import type { Env } from '../src/env';
 import { ArmadaFleet, DRAIN_MS, RECENT } from '../src/fleet';
 import { ArmadaJob } from '../src/job';
@@ -107,7 +107,7 @@ describe('a client and a Worker', () => {
       return [answer.status, v.parse(v.object({ error: v.optional(v.string()) }), await answer.json()).error];
     };
 
-    expect({ older: await asked('2'), served: await asked('3'), newer: await asked(String(PROTOCOL + 1)), same: (await armada.health()).protocol }).toEqual({
+    expect({ older: await asked(String(OLDEST_CLIENT - 1)), served: await asked(String(OLDEST_CLIENT)), newer: await asked(String(PROTOCOL + 1)), same: (await armada.health()).protocol }).toEqual({
       older: [426, 'this armada client is older than the deployed Worker. Update it to the deployed version: an install from install.sh with `curl -fsSL https://raw.githubusercontent.com/AshishKumar4/armada/main/install.sh | sh`, a checkout with `git pull`, and a project that pins armada by moving its pin'],
       served: [404, 'no such job'],
       newer: [426, 'the deployed Worker is older than this armada client: run `armada deploy` to update it'],
@@ -476,9 +476,26 @@ describe('a job its client follows', () => {
 
 // #59: Dew merged 40 shards a map wrote as artifacts on a VM, as no armada job could take them.
 describe('a job that takes another job\'s artifacts as inputs', () => {
-  test('gives each container the kept artifacts of every task of an ended job, and is refused one still running or none', async () => {
+  /** A deployment whose vessels only record the specs they began with. */
+  const recording = () => {
     const begun: VesselSpec[] = [];
     const { armada, jobs } = deployment(undefined, 'a', { ENVIRONMENTS: readyRegistry(), VESSEL: namespace(() => ({ begin: async (given: VesselSpec) => { begun.push(given); }, stop: async () => true })) });
+
+    return { begun, armada, jobs };
+  };
+
+  /** Each task of `job` run on v1 in turn, each green, keeping artifacts where `kept` says. */
+  const ran = async (job: ArmadaJob, kept: readonly boolean[]) => {
+    for (const [index, artifacts] of kept.entries()) {
+      const claim = await job.claim('v1');
+
+      if (claim === null || 'waitMs' in claim || !(await job.accept('v1', claim.index, 0, { slot: 0, attempt: claim.attempt }))) throw new Error(`v1 got no task ${String(index)}`);
+      await job.complete('v1', { index: claim.index, kind: 'exited', exitCode: 0, seconds: 1, vessel: 'v1', attempt: claim.attempt, tail: '', output: false, artifacts: artifacts || undefined }, 1000);
+    }
+  };
+
+  test('gives each container the kept artifacts of every task of an ended job, and is refused one still running or none', async () => {
+    const { begun, armada, jobs } = recording();
     const shards = await armada.create({ ...spec, items: ['a', 'b', 'c'].map((item) => ({ item, argv: ['true'] })), mode: 'fast' });
     const sharding = jobs.get(shards);
 
@@ -489,13 +506,7 @@ describe('a job that takes another job\'s artifacts as inputs', () => {
     const many = await settled(armada.create({ ...spec, inputs: Array.from({ length: MAX_INPUT_JOBS + 1 }, (_, at) => `20200101000000-${String(at).padStart(8, '0')}`) }));
 
     // Tasks 0 and 2 kept artifacts; task 1 wrote none.
-    for (const [index, artifacts] of [[0, true], [1, false], [2, true]] as const) {
-      const claim = await sharding.claim('v1');
-
-      if (claim === null || 'waitMs' in claim || !(await sharding.accept('v1', claim.index, 0, { slot: 0, attempt: claim.attempt }))) throw new Error(`v1 got no task ${String(index)}`);
-      await sharding.complete('v1', { index: claim.index, kind: 'exited', exitCode: 0, seconds: 1, vessel: 'v1', attempt: claim.attempt, tail: '', output: false, artifacts: artifacts || undefined }, 1000);
-    }
-
+    await ran(sharding, [true, false, true]);
     // Its last task landed: it has ended.
     begun.length = 0;
     const merge = await armada.create({ ...spec, inputs: [shards] });
@@ -516,36 +527,30 @@ describe('a job that takes another job\'s artifacts as inputs', () => {
     });
   });
 
-  test('that takes them by task gives no container any at boot and each claim those its task names; a task naming one its job does not hold, or naming any in a job that takes them at boot, is refused', async () => {
-    const begun: VesselSpec[] = [];
-    const { armada, jobs } = deployment(undefined, 'a', { ENVIRONMENTS: readyRegistry(), VESSEL: namespace(() => ({ begin: async (given: VesselSpec) => { begun.push(given); }, stop: async () => true })) });
+  test('that takes them by task gives no container any at boot and each claim those its task names, an index read as its number; a task naming one its job does not hold, or naming any in a job that takes them at boot, is refused', async () => {
+    const { begun, armada, jobs } = recording();
     const shards = await armada.create({ ...spec, items: ['a', 'b', 'c'].map((item) => ({ item, argv: ['true'] })), mode: 'fast' });
     const sharding = jobs.get(shards);
 
     if (sharding === undefined) throw new Error('no shards job');
     await sharding.alarm();
-
-    for (const index of [0, 1, 2]) {
-      const claim = await sharding.claim('v1');
-
-      if (claim === null || 'waitMs' in claim || !(await sharding.accept('v1', claim.index, 0, { slot: 0, attempt: claim.attempt }))) throw new Error(`v1 got no task ${String(index)}`);
-      await sharding.complete('v1', { index: claim.index, kind: 'exited', exitCode: 0, seconds: 1, vessel: 'v1', attempt: claim.attempt, tail: '', output: false, artifacts: true }, 1000);
-    }
-
+    await ran(sharding, [true, true, true]);
     begun.length = 0;
-    const judging = [[`${shards}/0`], [`${shards}/1`, `${shards}/2`], []];
+    // `01` is task 1, as the job's inputs read it.
+    const judging = [[`${shards}/0`], [`${shards}/01`, `${shards}/2`], []];
     const judges = await armada.create({ ...spec, mode: 'fast', inputs: [shards], inputsAt: 'task', items: judging.map((inputs, at) => ({ item: at, argv: ['true'], inputs })) });
     const judge = jobs.get(judges);
 
     if (judge === undefined) throw new Error('no judges job');
     await judge.alarm();
-    const claimed = [];
+    const claimed: (number[] | undefined)[] = [];
 
-    for (let at = 0; at < judging.length; at += 1) {
+    for (const at of judging.keys()) {
       const claim = await judge.claim('v1');
 
-      if (claim === null || 'waitMs' in claim) throw new Error(`v1 got no judge ${String(at)}`);
+      if (claim === null || 'waitMs' in claim || !(await judge.accept('v1', claim.index, 0, { slot: 0, attempt: claim.attempt }))) throw new Error(`v1 got no judge ${String(at)}`);
       claimed[claim.index] = claim.inputs?.map((input) => input.index);
+      await judge.complete('v1', { index: claim.index, kind: 'exited', exitCode: 0, seconds: 1, vessel: 'v1', attempt: claim.attempt, tail: '', output: false }, 1000);
     }
 
     const outside = await settled(armada.create({ ...spec, inputs: [`${shards}/0`], inputsAt: 'task', items: [{ item: 0, argv: ['true'], inputs: [`${shards}/1`] }] }));

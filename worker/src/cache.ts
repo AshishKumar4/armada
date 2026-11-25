@@ -21,7 +21,7 @@ interface Kept {
   readonly item: Json;
   readonly days: number;
   /** The R2 key its output is stored at, or the text its outcome carries alone (`Outcome.inline`). */
-  readonly output: string | { readonly inline: string };
+  readonly output: { readonly key: string } | { readonly inline: string };
   readonly marker: Outcome['answer'];
 }
 
@@ -57,13 +57,13 @@ export async function keep(bucket: R2Bucket, scope: CacheScope, { item, days, ou
     const key = await cacheKey(scope.bundle, scope.task, scope.environment, item);
     const customMetadata = { expires: String(Date.now() + days * DAY_MS), answer: marker ?? '' };
 
-    if (typeof output !== 'string') {
+    if ('inline' in output) {
       await bucket.put(key, new TextEncoder().encode(output.inline), { customMetadata });
 
       return;
     }
 
-    const source = await bucket.get(output);
+    const source = await bucket.get(output.key);
 
     if (source === null) return;
     const options = { httpMetadata: source.httpMetadata, customMetadata };

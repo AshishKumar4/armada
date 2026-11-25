@@ -451,10 +451,10 @@ abstract class Base<I extends Json, O> {
 
     // A task's own inputs ride beside its item (`Task.inputs`).
     const wire = async (item: I, index: number): Promise<WireTask> => {
-      const task = await this.wire(item, index);
+      const wired = await this.wire(item, index);
       const named = options.taskInputs?.(index);
 
-      return named === undefined ? task : { ...task, inputs: [...named] };
+      return named === undefined ? wired : { ...wired, inputs: [...named] };
     };
 
     if (Array.isArray(items)) {

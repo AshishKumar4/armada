@@ -59,7 +59,9 @@ async function finish({ job, id, artifacts }: Pick<Awaited<ReturnType<typeof cac
 async function outputOf(job: ArmadaJob, artifacts: ReturnType<typeof bucket>, index: number): Promise<string | undefined> {
   const file = await job.fileOf(index, 'output');
 
-  return file === null ? undefined : typeof file === 'string' ? artifacts.text(file) : file.inline;
+  if (file === null) return undefined;
+
+  return 'inline' in file ? file.inline : artifacts.text(file.key);
 }
 
 const brief = (outcome: Outcome) => ({ index: outcome.index, cached: outcome.cached ?? false, value: outcome.value });

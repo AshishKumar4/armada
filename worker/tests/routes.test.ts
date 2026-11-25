@@ -8,6 +8,9 @@ import { bucket, namespace, readyRegistry, state, world } from './harness';
 
 const TOKEN = 't'.repeat(32);
 
+/** A client of wire 7 asking the Worker of `env` for `path` under job `id`'s tasks. */
+const askTask = (env: Parameters<typeof worker.fetch>[1], id: string) => async (path: string) => await worker.fetch(new Request(`https://armada.test/jobs/${id}/tasks/${path}`, { headers: { authorization: `Bearer ${TOKEN}`, 'armada-protocol': '7' } }), env);
+
 describe('a task\'s files', () => {
   test('are its kept run\'s, served as stored, an earlier Worker\'s where it kept them, and 404 for a task with none', async () => {
     const id = '20261011120000-0123abcd';
@@ -62,7 +65,7 @@ describe('a task\'s files', () => {
     await job.claim('v1');
     await job.accept('v1', 0, 0, { slot: 0, attempt: 1 });
     await job.complete('v1', { index: 0, kind: 'exited', exitCode: 0, seconds: 1, vessel: 'v1', attempt: 1, tail: '', output: true, value: '{"n": 1}', inline: true, log: false }, 1000);
-    const ask = async (path: string) => await worker.fetch(new Request(`https://armada.test/jobs/${id}/tasks/${path}`, { headers: { authorization: `Bearer ${TOKEN}`, 'armada-protocol': '7' } }), env);
+    const ask = askTask(env, id);
     const [output, log] = await Promise.all(['0/output', '0/log'].map(ask));
 
     expect({ output: [output?.status, await output?.text()], log: log?.status, read }).toEqual({ output: [200, '{"n": 1}'], log: 404, read: [] });
@@ -83,7 +86,7 @@ describe('a task\'s files', () => {
     // An earlier Worker's log says no rank.
     await artifacts.put(runKey(id, 0, { vessel: 'v4', attempt: 1 }, 'log'), 'earlier', log);
     await artifacts.put(runKey(id, 1, { vessel: 'v5', attempt: 1 }, 'log'), 'another task', log);
-    const ask = async (path: string) => await worker.fetch(new Request(`https://armada.test/jobs/${id}/tasks/${path}`, { headers: { authorization: `Bearer ${TOKEN}`, 'armada-protocol': '7' } }), env);
+    const ask = askTask(env, id);
     const runs = await (await ask('0/runs'))?.json();
     const served = await Promise.all(['0/runs/v2.1/log', '0/runs/v3.2/log'].map(async (path) => await (await ask(path))?.text()));
     const absent = await Promise.all(['0/runs/v2.2/log', '0/runs/v1.1/output', '0/runs/x.1/log', '0/runs/v1/log'].map(async (path) => (await ask(path))?.status));

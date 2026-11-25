@@ -130,6 +130,16 @@ export const MAX_INPUT_JOBS = 100;
 /** An input of a job (`JobSpec.inputs`): an ended job, every task's artifacts of it, or one task's, `<job>/<index>`. */
 export const INPUT = /^(\d{14}-[0-9a-f]{8})(?:\/(\d+))?$/u;
 
+/** Whether any of `inputs` (`INPUT`s) takes task `index` of job `job`, an index read as the number it is (`01` is
+ *  task 1), as the Worker reads a job's inputs: one rule for what a job admits and what a claim of it carries. */
+export function takes(inputs: readonly string[], job: string, index: number): boolean {
+  return inputs.some((input) => {
+    const [, taken, at] = INPUT.exec(input) ?? [];
+
+    return taken === job && (at === undefined || Number(at) === index);
+  });
+}
+
 export const BUNDLE_PATH = '/armada/bundle.mjs';
 
 /** The bundle a Python task's container runs, for `python3 <path>`: a zipapp. */
@@ -268,7 +278,14 @@ export function refusal(run: { readonly kind: 'command' | 'task' }, tasks: reado
 
   if (ganged >= 0) return `item ${String(ganged)}'s gang is a whole number of containers from 1 to ${String(Math.min(MAX_GANG, pool))}, the job's pool`;
 
-  const reading = tasks.findIndex((task) => task.inputs !== undefined && (inputsAt !== 'task' || task.inputs.some((input) => !inputs.includes(input) && !inputs.includes(input.split('/')[0] ?? ''))));
+  // A task's input is among its job's where the job takes all of that job's runs, or that run (`takes`).
+  const covered = (input: string) => {
+    const [, job = '', at] = INPUT.exec(input) ?? [];
+
+    return at === undefined ? inputs.some((each) => INPUT.exec(each)?.[1] === job && INPUT.exec(each)?.[2] === undefined) : takes(inputs, job, Number(at));
+  };
+
+  const reading = tasks.findIndex((task) => task.inputs !== undefined && (inputsAt !== 'task' || !task.inputs.every(covered)));
 
   if (reading >= 0) {
     return inputsAt === 'task' ? `item ${String(reading)} names an input its job's inputs do not hold: a task reads among them` : `item ${String(reading)} names inputs, which only a job that takes them by task (inputsAt) reads`;

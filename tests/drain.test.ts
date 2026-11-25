@@ -142,7 +142,7 @@ describe('a deploy drains the deployed version for a bound at most', () => {
 });
 
 describe('a deploy says why it drains', () => {
-  const health = (fields: Partial<Health>): Health => ({ ok: true, driver: DRIVER, protocol: PROTOCOL, oldest: 3, vcpus: 1, jobs: 0, contract: 'this', ...fields });
+  const health = (fields: Partial<Health>): Health => ({ ok: true, driver: DRIVER, protocol: PROTOCOL, oldest: OLDEST_CLIENT, vcpus: 1, jobs: 0, contract: 'this', ...fields });
 
   test('one reason for each way the deployed Worker differs, none where this one takes over its jobs', () => {
     expect([
