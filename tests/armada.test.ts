@@ -1958,7 +1958,7 @@ Date.now = () => now() + skipped;
 
   // Dew's train 1583, 2026-12-01: a map task's abort kept its whole output and native stacks, and its judge's row, saying
   // nothing of them, read as a capture never armed, so the red could not be published as one that does not repeat.
-  test('a judge whose map task failed carries the evidence that task kept: its capture, its stacks read, its files by their place', async () => {
+  test('a judge whose map task failed carries the evidence that task kept: its capture, its stacks read, its peak, its files by their place', async () => {
     const plan: Json = { include: [{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'j', after: ['a', 'b'] }, { name: 'k', after: ['c'] }] };
     const nameOf = (item: Json) => v.parse(v.object({ name: v.string() }), item).name;
     const drawn = mkdtempSync(join(tmpdir(), 'armada-draws-'));
@@ -1966,14 +1966,13 @@ Date.now = () => now() + skipped;
     writeFileSync(join(drawn, 'draws.json'), '[]');
     const draws = Bun.spawnSync(['tar', '-czf', '-', '-C', drawn, 'draws.json']).stdout;
 
-    mkdirSync(join(drawn, 'stalls'));
-    writeFileSync(join(drawn, 'stalls', 'signalled.txt'), 'Fatal Python error: Aborted\n== native stacks\n');
-    const stacks = Bun.spawnSync(['tar', '-czf', '-', '-C', drawn, 'draws.json', 'stalls/signalled.txt']).stdout;
+    writeFileSync(join(drawn, 'signalled.txt'), 'Fatal Python error: Aborted\n== native stacks\n');
+    const stacks = Bun.spawnSync(['tar', '-czf', '-', '-C', drawn, 'draws.json', 'signalled.txt']).stdout;
 
     const verdictOf = (item: Json): Json => {
       const name = nameOf(item);
 
-      if (name === 'b') return { rows: [{ name, exitCode: 1, output: 'Fatal Python error: Aborted', capture: 'armed', natives: 'read', signal: 6, artifacts: ['stalls/signalled.txt'] }] };
+      if (name === 'b') return { rows: [{ name, exitCode: 1, output: 'Fatal Python error: Aborted', capture: 'armed', natives: 'read', signal: 6, peak: 1770106880, artifacts: ['signalled.txt'] }] };
 
       return { rows: [{ name, exitCode: name === 'c' ? 1 : 0, output: '' }] };
     };
@@ -1990,15 +1989,15 @@ Date.now = () => now() + skipped;
       const row = rows.find((each) => each.name === name);
 
       return {
-        name, exitCode: row?.exitCode, capture: row?.['capture'], natives: row?.['natives'], signal: row?.['signal'],
-        artifacts: (row?.artifacts ?? []).map((path) => path.split('/').slice(-3).join('/')),
+        name, exitCode: row?.exitCode, capture: row?.['capture'], natives: row?.['natives'], signal: row?.['signal'], peak: row?.['peak'],
+        artifacts: (row?.artifacts ?? []).map((path) => path.split('/').slice(-2).join('/')),
       };
     };
 
     expect({ exit: ran.exit, j: judged('j'), k: judged('k'), problems: problems.filter((problem) => problem.includes('evidence')) }).toEqual({
       exit: 1, problems: [],
-      j: { name: 'j', exitCode: 1, capture: 'armed', natives: 'read', signal: '6', artifacts: ['1-b/stalls/signalled.txt'] },
-      k: { name: 'k', exitCode: 1, capture: 'c said nothing of one', natives: undefined, signal: undefined, artifacts: [] },
+      j: { name: 'j', exitCode: 1, capture: 'armed', natives: 'read', signal: '6', peak: 1770106880, artifacts: ['1-b/signalled.txt'] },
+      k: { name: 'k', exitCode: 1, capture: 'c said nothing of one', natives: undefined, signal: undefined, peak: undefined, artifacts: [] },
     });
   });
 

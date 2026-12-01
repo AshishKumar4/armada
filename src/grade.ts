@@ -65,6 +65,8 @@ const VerdictRowSchema = v.looseObject({
   natives: v.optional(v.string()),
   /** The signal that ended it, where one did. */
   signal: v.optional(v.union([v.string(), v.number()])),
+  /** The most memory its run held, in bytes, where its task measured it. */
+  peak: v.optional(v.number()),
 });
 
 export type VerdictRow = v.InferOutput<typeof VerdictRowSchema>;

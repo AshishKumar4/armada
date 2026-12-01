@@ -189,6 +189,7 @@ interface JudgeEvidence {
   readonly capture: string | undefined;
   readonly natives: string | undefined;
   readonly signal: string | undefined;
+  readonly peak: number | undefined;
   readonly artifacts: readonly string[];
 }
 
@@ -211,6 +212,8 @@ function judgeRow(name: string, why: string, evidence: JudgeEvidence): VerdictRo
   if (evidence.natives !== undefined) row.natives = evidence.natives;
 
   if (evidence.signal !== undefined) row.signal = evidence.signal;
+
+  if (evidence.peak !== undefined) row.peak = evidence.peak;
 
   if (evidence.artifacts.length > 0) row.artifacts = [...evidence.artifacts];
 
@@ -1258,13 +1261,14 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
    *  never ran to keep (Dew's train 1583, 2026-12-01: a map task's abort kept its whole output and native stacks, and
    *  its judge's row, saying nothing of them, read as a capture never armed). `capture` "armed" where every such task's
    *  red rows say so, else the first other word, or that one said none; `natives` "read" where each that names one says
-   *  so; the first `signal`; and each evidence file they name, by its path under RUNS, its run's directory there
+   *  so; the first `signal`; the most memory any held (`peak`); and each evidence file they name, by its path under RUNS, its run's directory there
    *  (`evidenceDir`). Nothing where the judge's map tasks all passed. */
   const childEvidence = (index: number): JudgeEvidence => {
     const reds = (unpassed.get(index) ?? []).map((map) => [map, (verdicts.get(map) ?? []).filter((row) => row.exitCode !== 0 && row.more !== true)] as const);
     const words = reds.flatMap(([map, rows]) => (rows.length === 0 ? [`${nameOf(map)} said nothing of one`] : rows.map((row) => row.capture ?? `${nameOf(map)} said nothing of one`)));
     const natives = reds.flatMap(([, rows]) => rows.flatMap((row) => row.natives === undefined ? [] : [row.natives]));
     const signal = reds.flatMap(([, rows]) => rows.flatMap((row) => row.signal === undefined ? [] : [String(row.signal)]))[0];
+    const peaks = reds.flatMap(([, rows]) => rows.flatMap((row) => row.peak === undefined ? [] : [row.peak]));
 
     const artifacts = reds.flatMap(([map, rows]) => {
       const held = kept.get(map);
@@ -1276,6 +1280,7 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
       capture: words.length > 0 && words.every((word) => word === 'armed') ? 'armed' : words.find((word) => word !== 'armed'),
       natives: natives.length === 0 ? undefined : nativesWord(natives),
       signal,
+      peak: peaks.length === 0 ? undefined : Math.max(...peaks),
       artifacts: [...new Set(artifacts)],
     };
   };
