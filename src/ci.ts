@@ -172,6 +172,14 @@ function endedBy({ exitCode, oomKilled }: Meta): string {
   return exitCode > 128 && exitCode < 128 + 65 ? `, killed by signal ${String(exitCode - 128)}` : '';
 }
 
+/** How a task's runner saw it killed, where it was: the kernel's kill for want of memory, or the signal a shell's exit
+ *  code above 128 says (`endedBy`); undefined for an exit of its own. */
+function killedBy({ exitCode, oomKilled }: Meta): string | undefined {
+  if (oomKilled === true) return 'was killed by the kernel for want of memory';
+
+  return exitCode > 128 && exitCode < 128 + 65 ? `was killed by signal ${String(exitCode - 128)}` : undefined;
+}
+
 /** The last lines of what failed map tasks said, each named (`MAP_TAIL_LINES` a task, the first `TAILS` that said
  *  anything), for their judge's red row: a map task's failure is attributed from its run's report alone (Dew's
  *  base/kernels, 2026-11-09: a map task "exited 1 after 437 s", its judge's row naming nothing more). A lost or
@@ -1285,10 +1293,11 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
    *  own red rows say it, so its row is held to the evidence a red that does not repeat needs, which its map tasks kept
    *  and it never ran to keep (Dew's train 1583, 2026-12-01: a map task's abort kept its whole output and native
    *  stacks, and its judge's row, saying nothing of them, read as a capture never armed). Each row's evidence is its
-   *  own: `capture` "armed" where every such task exited on its own (its runner's timeout, a loss or a cancel leaves
-   *  a verdict that predates its end) and every red row of each says so, else the first other word; `natives` "read"
-   *  where every row a signal ended, or that names its stacks, says so and names a file of its own its task kept (a
-   *  regular file inside its extracted directory, `keptFile`), else "unread"; the first `signal`; the most memory any
+   *  own: `capture` "armed" where every such task exited on its own (its runner's timeout, a loss, a cancel, a signal
+   *  its runner saw or the kernel's kill for memory leaves a verdict that predates its end, `killedBy`) and every red
+   *  row of each says so, else the first other word; `natives` "read" where every row a signal ended, or that names
+   *  its stacks, says so and names files its task kept, every one of them (a regular file inside its extracted
+   *  directory, `keptFile`), else "unread"; the first `signal`; the most memory any
    *  held (`peak`); and those files, by their paths under RUNS (`evidenceDir`). */
   const childEvidence = (failed: readonly number[]): JudgeEvidence => {
     const words: string[] = [];
@@ -1301,19 +1310,25 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
       const result = resultOf.get(map);
       const name = nameOf(map);
       const reds = (verdicts.get(map) ?? []).filter((row) => row.exitCode !== 0 && row.more !== true);
+      // An end its runner saw (a signal's exit, the kernel's kill for memory) came after any verdict it wrote, which
+      // cannot say how it ended: no evidence of it.
+      const killed = result?.kind === 'error' ? killedBy(result.meta) : undefined;
 
       if (result?.kind !== 'error') words.push(`${name} ${result === undefined ? 'never ran' : `ended ${result.kind}`}`);
+      else if (killed !== undefined) words.push(`${name} ${killed}`);
       else if (reds.length === 0) words.push(`${name} said nothing of one`);
 
       for (const row of reds) {
         const parsed = v.safeParse(RowEvidenceSchema, row);
         const said = parsed.success ? parsed.output : undefined;
         const held = kept.get(map);
-        const own = held === undefined ? [] : (row.artifacts ?? []).filter((path) => held.paths.has(path) && keptFile(held.dir, path)).map((path) => relative(RUNS, join(held.dir, path)));
+        const listed = row.artifacts ?? [];
+        const own = held === undefined ? [] : listed.filter((path) => held.paths.has(path) && keptFile(held.dir, path)).map((path) => relative(RUNS, join(held.dir, path)));
 
-        if (result?.kind === 'error') words.push(said?.capture ?? `${name} said nothing of one`);
+        if (result?.kind === 'error' && killed === undefined) words.push(said?.capture ?? `${name} said nothing of one`);
 
-        if (said?.signal !== undefined || said?.natives !== undefined) natives.push(said.natives === 'read' && own.length > 0 ? 'read' : 'unread');
+        // Its stacks read only where it says so and every file it names is kept, one at least.
+        if (said?.signal !== undefined || said?.natives !== undefined) natives.push(said.natives === 'read' && listed.length > 0 && own.length === listed.length ? 'read' : 'unread');
 
         if (said?.signal !== undefined) signals.push(String(said.signal));
 
