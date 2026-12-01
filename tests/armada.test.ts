@@ -1961,8 +1961,8 @@ Date.now = () => now() + skipped;
   test('a judge whose map tasks failed carries the evidence each kept: its capture, its stacks read with a file of its own, its peak', async () => {
     const plan: Json = {
       include: [{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'd' }, { name: 'e' }, { name: 'f' }, { name: 'g' }, { name: 'h' }, { name: 'i' },
-        { name: 'j', after: ['a', 'b'] }, { name: 'k', after: ['c'] }, { name: 'm', after: ['d', 'f'] }, { name: 'n', after: ['e'] }, { name: 'p', after: ['g'] },
-        { name: 'q', after: ['h'] }, { name: 'r', after: ['i'] }, { name: 's', after: ['l', 'b2'] }, { name: 'l' }, { name: 'b2' }],
+        { name: 'j', after: ['a', 'b'] }, { name: 'k', after: ['c'] }, { name: 'm', after: ['d', 'f'] }, { name: 'n', after: ['e', 'b3'] }, { name: 'p', after: ['g'] },
+        { name: 'q', after: ['h'] }, { name: 'r', after: ['i'] }, { name: 's', after: ['l', 'b2'] }, { name: 'l' }, { name: 'b2' }, { name: 'b3' }],
     };
 
     const nameOf = (item: Json) => v.parse(v.object({ name: v.string() }), item).name;
@@ -1978,14 +1978,14 @@ Date.now = () => now() + skipped;
     const stacks = archive('signalled.txt');
 
     // b and f signalled, their stacks read and kept; c red with no evidence said; d armed and signalled, its stacks
-    // unnamed; e lost; g's stacks named by a link out of its directory; h's armed red written before a SIGTERM ended
+    // unnamed; e lost beside b3, evidenced as b is; g's stacks named by a link out of its directory; h's armed red written before a SIGTERM ended
     // it (exit 143); i naming a file its archive does not hold beside one it does.
     const armed = { exitCode: 1, output: 'Fatal Python error: Aborted', capture: 'armed', natives: 'read', signal: 6, peak: 1770106880, artifacts: ['signalled.txt'] };
 
     const verdicts = new Map<string, Json>([
       ['b', armed], ['c', { exitCode: 1, output: '' }], ['d', { exitCode: 1, output: '', capture: 'armed', signal: 15 }], ['f', armed], ['g', { ...armed, artifacts: ['linked.txt'] }],
       ['h', { exitCode: 1, output: '', capture: 'armed' }], ['i', { ...armed, artifacts: ['signalled.txt', 'missing.txt'] }],
-      ['l', { exitCode: 1, output: '', capture: 'armed' }], ['b2', armed],
+      ['l', { exitCode: 1, output: '', capture: 'armed' }], ['b2', armed], ['b3', armed],
     ]);
 
     const verdictOf = (item: Json): Json => ({ rows: [verdicts.get(nameOf(item)) ?? { exitCode: 0, output: '' }].map((row) => Object.assign({ name: nameOf(item) }, row)) });
@@ -1995,7 +1995,7 @@ Date.now = () => now() + skipped;
 
     const ran = await run(['--json'], plan, {}, {
       exitOf: (item) => exits.get(nameOf(item)) ?? (verdicts.has(nameOf(item)) ? 1 : 0), verdictOf, lostOf: (item) => nameOf(item) === 'e',
-      artifacts: [draws, stacks, draws, draws, draws, stacks, archive('linked.txt'), draws, stacks, draws, stacks],
+      artifacts: [draws, stacks, draws, draws, draws, stacks, archive('linked.txt'), draws, stacks, draws, stacks, stacks],
     });
 
     rmSync(drawn, { recursive: true, force: true });
@@ -2019,7 +2019,7 @@ Date.now = () => now() + skipped;
         j: { capture: 'armed', natives: 'read', signal: '6', peak: 1770106880, artifacts: ['1-b/signalled.txt'] },
         k: { capture: 'c said nothing of one', natives: undefined, signal: undefined, peak: undefined, artifacts: [] },
         m: { capture: 'armed', natives: 'unread', signal: '15', peak: 1770106880, artifacts: ['5-f/signalled.txt'] },
-        n: { capture: 'e ended lost', natives: undefined, signal: undefined, peak: undefined, artifacts: [] },
+        n: { capture: 'e ended lost', natives: 'unread', signal: '6', peak: 1770106880, artifacts: ['19-b3/signalled.txt'] },
         p: { capture: 'armed', natives: 'unread', signal: '6', peak: 1770106880, artifacts: [] },
         q: { capture: 'h was killed by signal 15', natives: 'unread', signal: undefined, peak: undefined, artifacts: [] },
         r: { capture: 'armed', natives: 'unread', signal: '6', peak: 1770106880, artifacts: ['8-i/signalled.txt'] },

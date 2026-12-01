@@ -1318,8 +1318,11 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
       // it wrote, which cannot say how it ended: no evidence of it, and no stacks read of it.
       const killed = result?.kind === 'error' ? terminationOf(result.meta) : undefined;
 
-      if (result?.kind !== 'error') words.push(`${name} ${result === undefined ? 'never ran' : `ended ${result.kind}`}`);
-      else if (killed !== undefined) {
+      if (result?.kind !== 'error') {
+        // Its runner's timeout (a TERM, then a KILL), a loss or a cancel: an end no stacks were read of either.
+        words.push(`${name} ${result === undefined ? 'never ran' : `ended ${result.kind}`}`);
+        natives.push('unread');
+      } else if (killed !== undefined) {
         words.push(`${name} was ${killed}`);
         natives.push('unread');
       }
