@@ -164,20 +164,23 @@ function exitWord(result: Result<Json, string | null>): string {
   }
 }
 
-/** What ended a task beside its own exit: the kernel's kill for want of memory, else the signal a shell's exit code
- *  above 128 says killed it; nothing for an exit of its own. */
-function endedBy({ exitCode, oomKilled }: Meta): string {
-  if (oomKilled === true) return ', killed by the kernel for want of memory';
+/** What ended a task beside its own exit, as its runner saw it (`terminationOf`), for its exit's word. */
+function endedBy(meta: Meta): string {
+  const termination = terminationOf(meta);
 
-  return exitCode > 128 && exitCode < 128 + 65 ? `, killed by signal ${String(exitCode - 128)}` : '';
+  return termination === undefined ? '' : `, ${termination}`;
 }
 
-/** How a task's runner saw it killed, where it was: the kernel's kill for want of memory, or the signal a shell's exit
- *  code above 128 says (`endedBy`); undefined for an exit of its own. */
-function killedBy({ exitCode, oomKilled }: Meta): string | undefined {
-  if (oomKilled === true) return 'was killed by the kernel for want of memory';
+/** How a task's runner saw it end where it did not exit on its own: the kernel's kill for want of memory, else the
+ *  signal a shell's exit code above 128 says killed it, else no exit recorded at all (the worker's -1, its wrapper
+ *  gone); undefined for an exit of its own. Its exit's word (`endedBy`) and its judge's evidence (`childEvidence`:
+ *  a verdict it wrote before such an end cannot say how it ended) read it alike. */
+function terminationOf({ exitCode, oomKilled }: Meta): string | undefined {
+  if (oomKilled === true) return 'killed by the kernel for want of memory';
 
-  return exitCode > 128 && exitCode < 128 + 65 ? `was killed by signal ${String(exitCode - 128)}` : undefined;
+  if (exitCode > 128 && exitCode < 128 + 65) return `killed by signal ${String(exitCode - 128)}`;
+
+  return exitCode < 0 ? 'ended with no exit recorded' : undefined;
 }
 
 /** The last lines of what failed map tasks said, each named (`MAP_TAIL_LINES` a task, the first `TAILS` that said
@@ -1294,7 +1297,8 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
    *  and it never ran to keep (Dew's train 1583, 2026-12-01: a map task's abort kept its whole output and native
    *  stacks, and its judge's row, saying nothing of them, read as a capture never armed). Each row's evidence is its
    *  own: `capture` "armed" where every such task exited on its own (its runner's timeout, a loss, a cancel, a signal
-   *  its runner saw or the kernel's kill for memory leaves a verdict that predates its end, `killedBy`) and every red
+   *  its runner saw, the kernel's kill for memory or no exit recorded leaves a verdict that predates its end, and no
+   *  stacks read of it, `terminationOf`) and every red
    *  row of each says so, else the first other word; `natives` "read" where every row a signal ended, or that names
    *  its stacks, says so and names files its task kept, every one of them (a regular file inside its extracted
    *  directory, `keptFile`), else "unread"; the first `signal`; the most memory any
@@ -1310,12 +1314,15 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
       const result = resultOf.get(map);
       const name = nameOf(map);
       const reds = (verdicts.get(map) ?? []).filter((row) => row.exitCode !== 0 && row.more !== true);
-      // An end its runner saw (a signal's exit, the kernel's kill for memory) came after any verdict it wrote, which
-      // cannot say how it ended: no evidence of it.
-      const killed = result?.kind === 'error' ? killedBy(result.meta) : undefined;
+      // An end its runner saw (a signal's exit, the kernel's kill for memory, no exit recorded) came after any verdict
+      // it wrote, which cannot say how it ended: no evidence of it, and no stacks read of it.
+      const killed = result?.kind === 'error' ? terminationOf(result.meta) : undefined;
 
       if (result?.kind !== 'error') words.push(`${name} ${result === undefined ? 'never ran' : `ended ${result.kind}`}`);
-      else if (killed !== undefined) words.push(`${name} ${killed}`);
+      else if (killed !== undefined) {
+        words.push(`${name} was ${killed}`);
+        natives.push('unread');
+      }
       else if (reds.length === 0) words.push(`${name} said nothing of one`);
 
       for (const row of reds) {

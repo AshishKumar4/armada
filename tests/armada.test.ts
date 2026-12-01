@@ -1962,7 +1962,7 @@ Date.now = () => now() + skipped;
     const plan: Json = {
       include: [{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'd' }, { name: 'e' }, { name: 'f' }, { name: 'g' }, { name: 'h' }, { name: 'i' },
         { name: 'j', after: ['a', 'b'] }, { name: 'k', after: ['c'] }, { name: 'm', after: ['d', 'f'] }, { name: 'n', after: ['e'] }, { name: 'p', after: ['g'] },
-        { name: 'q', after: ['h'] }, { name: 'r', after: ['i'] }],
+        { name: 'q', after: ['h'] }, { name: 'r', after: ['i'] }, { name: 's', after: ['l', 'b2'] }, { name: 'l' }, { name: 'b2' }],
     };
 
     const nameOf = (item: Json) => v.parse(v.object({ name: v.string() }), item).name;
@@ -1985,15 +1985,17 @@ Date.now = () => now() + skipped;
     const verdicts = new Map<string, Json>([
       ['b', armed], ['c', { exitCode: 1, output: '' }], ['d', { exitCode: 1, output: '', capture: 'armed', signal: 15 }], ['f', armed], ['g', { ...armed, artifacts: ['linked.txt'] }],
       ['h', { exitCode: 1, output: '', capture: 'armed' }], ['i', { ...armed, artifacts: ['signalled.txt', 'missing.txt'] }],
+      ['l', { exitCode: 1, output: '', capture: 'armed' }], ['b2', armed],
     ]);
 
     const verdictOf = (item: Json): Json => ({ rows: [verdicts.get(nameOf(item)) ?? { exitCode: 0, output: '' }].map((row) => Object.assign({ name: nameOf(item) }, row)) });
-    // h's runner saw it end by SIGTERM, after its red was written; every other red task exited 1 itself.
-    const exits = new Map([['h', 143]]);
+    // h's runner saw it end by SIGTERM, after its red was written, and l's with no exit recorded (its wrapper gone),
+    // beside b2, evidenced as b is; every other red task exited 1 itself.
+    const exits = new Map([['h', 143], ['l', -1]]);
 
     const ran = await run(['--json'], plan, {}, {
       exitOf: (item) => exits.get(nameOf(item)) ?? (verdicts.has(nameOf(item)) ? 1 : 0), verdictOf, lostOf: (item) => nameOf(item) === 'e',
-      artifacts: [draws, stacks, draws, draws, draws, stacks, archive('linked.txt'), draws, stacks],
+      artifacts: [draws, stacks, draws, draws, draws, stacks, archive('linked.txt'), draws, stacks, draws, stacks],
     });
 
     rmSync(drawn, { recursive: true, force: true });
@@ -2011,7 +2013,7 @@ Date.now = () => now() + skipped;
       };
     };
 
-    expect({ exit: ran.exit, judges: Object.fromEntries(['j', 'k', 'm', 'n', 'p', 'q', 'r'].map((name) => [name, judged(name)])), problems: problems.filter((problem) => problem.includes('evidence')) }).toEqual({
+    expect({ exit: ran.exit, judges: Object.fromEntries(['j', 'k', 'm', 'n', 'p', 'q', 'r', 's'].map((name) => [name, judged(name)])), problems: problems.filter((problem) => problem.includes('evidence')) }).toEqual({
       exit: 1, problems: [],
       judges: {
         j: { capture: 'armed', natives: 'read', signal: '6', peak: 1770106880, artifacts: ['1-b/signalled.txt'] },
@@ -2019,8 +2021,9 @@ Date.now = () => now() + skipped;
         m: { capture: 'armed', natives: 'unread', signal: '15', peak: 1770106880, artifacts: ['5-f/signalled.txt'] },
         n: { capture: 'e ended lost', natives: undefined, signal: undefined, peak: undefined, artifacts: [] },
         p: { capture: 'armed', natives: 'unread', signal: '6', peak: 1770106880, artifacts: [] },
-        q: { capture: 'h was killed by signal 15', natives: undefined, signal: undefined, peak: undefined, artifacts: [] },
+        q: { capture: 'h was killed by signal 15', natives: 'unread', signal: undefined, peak: undefined, artifacts: [] },
         r: { capture: 'armed', natives: 'unread', signal: '6', peak: 1770106880, artifacts: ['8-i/signalled.txt'] },
+        s: { capture: 'l was ended with no exit recorded', natives: 'unread', signal: '6', peak: 1770106880, artifacts: ['18-b2/signalled.txt'] },
       },
     });
     // Its evidence is printed where it was extracted, under the map task's directory.
