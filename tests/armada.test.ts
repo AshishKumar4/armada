@@ -1985,16 +1985,19 @@ Date.now = () => now() + skipped;
     if (ran.stdout === '') throw new Error(`no verdict: ${ran.stderr.slice(-800)}`);
     const Row = v.looseObject({ name: v.string(), exitCode: v.number(), artifacts: v.optional(v.array(v.string())) });
     const { rows, problems } = v.parse(v.object({ rows: v.array(Row), problems: v.array(v.string()) }), JSON.parse(ran.stdout));
-    const judged = (name: string) => {
-      const { output: _output, seconds: _seconds, artifacts, ...rest } = rows.find((row) => row.name === name) ?? { name };
+    const judged = (name: string): Record<string, unknown> => {
+      const row = rows.find((each) => each.name === name);
 
-      return { ...rest, artifacts: (artifacts ?? []).map((path) => path.split('/').slice(-3).join('/')) };
+      return {
+        name, exitCode: row?.exitCode, capture: row?.['capture'], natives: row?.['natives'], signal: row?.['signal'],
+        artifacts: (row?.artifacts ?? []).map((path) => path.split('/').slice(-3).join('/')),
+      };
     };
 
     expect({ exit: ran.exit, j: judged('j'), k: judged('k'), problems: problems.filter((problem) => problem.includes('evidence')) }).toEqual({
       exit: 1, problems: [],
       j: { name: 'j', exitCode: 1, capture: 'armed', natives: 'read', signal: '6', artifacts: ['1-b/stalls/signalled.txt'] },
-      k: { name: 'k', exitCode: 1, capture: 'c said nothing of one', artifacts: [] },
+      k: { name: 'k', exitCode: 1, capture: 'c said nothing of one', natives: undefined, signal: undefined, artifacts: [] },
     });
   });
 
