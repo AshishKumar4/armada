@@ -59,6 +59,12 @@ const VerdictRowSchema = v.looseObject({
   kind: v.optional(v.string()),
   /** Where the task ran out of its time (`kind`), that its file never started: the row has no seconds to time it by. */
   unobserved: v.optional(v.boolean()),
+  /** Whether its run's capture of a signalled process's native stacks was armed: "armed", or why not (Dew's natives.py). */
+  capture: v.optional(v.string()),
+  /** Where a signal ended its run or a process of it, whether every such process's native stacks were read ("read"). */
+  natives: v.optional(v.string()),
+  /** The signal that ended it, where one did. */
+  signal: v.optional(v.union([v.string(), v.number()])),
 });
 
 export type VerdictRow = v.InferOutput<typeof VerdictRowSchema>;

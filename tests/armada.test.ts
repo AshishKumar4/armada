@@ -1985,7 +1985,8 @@ Date.now = () => now() + skipped;
     if (ran.stdout === '') throw new Error(`no verdict: ${ran.stderr.slice(-800)}`);
     const Row = v.looseObject({ name: v.string(), exitCode: v.number(), artifacts: v.optional(v.array(v.string())) });
     const { rows, problems } = v.parse(v.object({ rows: v.array(Row), problems: v.array(v.string()) }), JSON.parse(ran.stdout));
-    const judged = (name: string): Record<string, unknown> => {
+
+    const judged = (name: string) => {
       const row = rows.find((each) => each.name === name);
 
       return {

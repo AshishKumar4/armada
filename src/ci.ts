@@ -184,6 +184,39 @@ function tailsOf(failed: readonly (readonly [string, Result<Json, string | null>
   }).slice(0, TAILS).join('\n');
 }
 
+/** What a judge's red row says of the evidence its map tasks that did not pass kept (`childEvidence`). */
+interface JudgeEvidence {
+  readonly capture: string | undefined;
+  readonly natives: string | undefined;
+  readonly signal: string | undefined;
+  readonly artifacts: readonly string[];
+}
+
+/** "read" where every word of its map tasks' rows says their native stacks were read, else "unread". */
+function nativesWord(words: readonly string[]): string {
+  return words.every((word) => word === 'read') ? 'read' : 'unread';
+}
+
+/** The evidence files a judge's answer keeps, null where none. */
+function keptOf(paths: readonly string[]): ReadonlySet<string> | null {
+  return paths.length === 0 ? null : new Set(paths);
+}
+
+/** A judge's red row, `name`'s, saying `why`, with the evidence its map tasks kept: each field where they said it. */
+function judgeRow(name: string, why: string, evidence: JudgeEvidence): VerdictRow {
+  const row: VerdictRow = { name, exitCode: 1, seconds: 0, output: why };
+
+  if (evidence.capture !== undefined) row.capture = evidence.capture;
+
+  if (evidence.natives !== undefined) row.natives = evidence.natives;
+
+  if (evidence.signal !== undefined) row.signal = evidence.signal;
+
+  if (evidence.artifacts.length > 0) row.artifacts = [...evidence.artifacts];
+
+  return row;
+}
+
 /** The lines of a failed map task's output its judge's row keeps (`tailsOf`). */
 const MAP_TAIL_LINES = 20;
 
@@ -1227,21 +1260,22 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
    *  red rows say so, else the first other word, or that one said none; `natives` "read" where each that names one says
    *  so; the first `signal`; and each evidence file they name, by its path under RUNS, its run's directory there
    *  (`evidenceDir`). Nothing where the judge's map tasks all passed. */
-  const childEvidence = (index: number): { readonly fields: Record<string, string>; readonly artifacts: readonly string[] } => {
-    const maps = unpassed.get(index) ?? [];
-    const reds = maps.map((map) => [map, (verdicts.get(map) ?? []).filter((row) => row.exitCode !== 0 && row.more !== true)] as const);
-    const words = reds.flatMap(([map, rows]) => (rows.length === 0 ? [`${nameOf(map)} said nothing of one`] : rows.map((row) => typeof row['capture'] === 'string' ? row['capture'] : `${nameOf(map)} said nothing of one`)));
-    const natives = reds.flatMap(([, rows]) => rows.flatMap((row) => typeof row['natives'] === 'string' ? [row['natives']] : []));
-    const signal = reds.flatMap(([, rows]) => rows.flatMap((row) => typeof row['signal'] === 'string' || typeof row['signal'] === 'number' ? [String(row['signal'])] : []))[0];
+  const childEvidence = (index: number): JudgeEvidence => {
+    const reds = (unpassed.get(index) ?? []).map((map) => [map, (verdicts.get(map) ?? []).filter((row) => row.exitCode !== 0 && row.more !== true)] as const);
+    const words = reds.flatMap(([map, rows]) => (rows.length === 0 ? [`${nameOf(map)} said nothing of one`] : rows.map((row) => row.capture ?? `${nameOf(map)} said nothing of one`)));
+    const natives = reds.flatMap(([, rows]) => rows.flatMap((row) => row.natives === undefined ? [] : [row.natives]));
+    const signal = reds.flatMap(([, rows]) => rows.flatMap((row) => row.signal === undefined ? [] : [String(row.signal)]))[0];
+
     const artifacts = reds.flatMap(([map, rows]) => {
       const held = kept.get(map);
 
       return held === undefined ? [] : rows.flatMap((row) => (row.artifacts ?? []).filter((path) => held.paths.has(path)).map((path) => relative(RUNS, join(held.dir, path))));
     });
-    const capture = words.length > 0 && words.every((word) => word === 'armed') ? 'armed' : words.find((word) => word !== 'armed');
 
     return {
-      fields: { ...(capture === undefined ? {} : { capture }), ...(natives.length === 0 ? {} : { natives: natives.every((word) => word === 'read') ? 'read' : 'unread' }), ...(signal === undefined ? {} : { signal }) },
+      capture: words.length > 0 && words.every((word) => word === 'armed') ? 'armed' : words.find((word) => word !== 'armed'),
+      natives: natives.length === 0 ? undefined : nativesWord(natives),
+      signal,
       artifacts: [...new Set(artifacts)],
     };
   };
@@ -1253,12 +1287,13 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
     const name = nameOf(index);
     const why = unjudged.get(index);
     const result = results.find((each) => each.index === index);
-
     const evidence = why === undefined ? undefined : childEvidence(index);
+
     const rows: readonly VerdictRow[] | null = why === undefined || evidence === undefined
       ? rowsOf(result, name, config.task.verdict ? verdicts.get(index) ?? null : undefined)
-      : [{ name, exitCode: 1, seconds: 0, output: why, ...evidence.fields, ...(evidence.artifacts.length === 0 ? {} : { artifacts: [...evidence.artifacts] }) }];
-    const artifacts = evidence === undefined ? kept.get(index)?.paths ?? null : evidence.artifacts.length === 0 ? null : new Set(evidence.artifacts);
+      : [judgeRow(name, why, evidence)];
+
+    const artifacts = evidence === undefined ? kept.get(index)?.paths ?? null : keptOf(evidence.artifacts);
 
     return [{ index, answer: { name, entry, rows, artifacts } satisfies TaskAnswer }];
   });
