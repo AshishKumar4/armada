@@ -1958,26 +1958,37 @@ Date.now = () => now() + skipped;
 
   // Dew's train 1583, 2026-12-01: a map task's abort kept its whole output and native stacks, and its judge's row, saying
   // nothing of them, read as a capture never armed, so the red could not be published as one that does not repeat.
-  test('a judge whose map task failed carries the evidence that task kept: its capture, its stacks read, its peak, its files by their place', async () => {
-    const plan: Json = { include: [{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'j', after: ['a', 'b'] }, { name: 'k', after: ['c'] }] };
+  test('a judge whose map tasks failed carries the evidence each kept: its capture, its stacks read with a file of its own, its peak', async () => {
+    const plan: Json = {
+      include: [{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'd' }, { name: 'e' }, { name: 'f' }, { name: 'g' },
+        { name: 'j', after: ['a', 'b'] }, { name: 'k', after: ['c'] }, { name: 'm', after: ['d', 'f'] }, { name: 'n', after: ['e'] }, { name: 'p', after: ['g'] }],
+    };
+
     const nameOf = (item: Json) => v.parse(v.object({ name: v.string() }), item).name;
     const drawn = mkdtempSync(join(tmpdir(), 'armada-draws-'));
 
     writeFileSync(join(drawn, 'draws.json'), '[]');
-    const draws = Bun.spawnSync(['tar', '-czf', '-', '-C', drawn, 'draws.json']).stdout;
-
     writeFileSync(join(drawn, 'signalled.txt'), 'Fatal Python error: Aborted\n== native stacks\n');
-    const stacks = Bun.spawnSync(['tar', '-czf', '-', '-C', drawn, 'draws.json', 'signalled.txt']).stdout;
+    symlinkSync('/etc/passwd', join(drawn, 'linked.txt'));
 
-    const verdictOf = (item: Json): Json => {
-      const name = nameOf(item);
+    const archive = (...files: string[]) => Bun.spawnSync(['tar', '-czf', '-', '-C', drawn, 'draws.json', ...files]).stdout;
+    const draws = archive();
+    const stacks = archive('signalled.txt');
 
-      if (name === 'b') return { rows: [{ name, exitCode: 1, output: 'Fatal Python error: Aborted', capture: 'armed', natives: 'read', signal: 6, peak: 1770106880, artifacts: ['signalled.txt'] }] };
+    // b and f signalled, their stacks read and kept; c red with no evidence said; d armed and signalled, its stacks
+    // unnamed; e lost; g's stacks named by a link out of its directory.
+    const armed = { exitCode: 1, output: 'Fatal Python error: Aborted', capture: 'armed', natives: 'read', signal: 6, peak: 1770106880, artifacts: ['signalled.txt'] };
 
-      return { rows: [{ name, exitCode: name === 'c' ? 1 : 0, output: '' }] };
-    };
+    const verdicts = new Map<string, Json>([
+      ['b', armed], ['c', { exitCode: 1, output: '' }], ['d', { exitCode: 1, output: '', capture: 'armed', signal: 15 }], ['f', armed], ['g', { ...armed, artifacts: ['linked.txt'] }],
+    ]);
 
-    const ran = await run(['--json'], plan, {}, { exitOf: (item) => ['b', 'c'].includes(nameOf(item)) ? 1 : 0, verdictOf, artifacts: [draws, stacks, draws] });
+    const verdictOf = (item: Json): Json => ({ rows: [verdicts.get(nameOf(item)) ?? { exitCode: 0, output: '' }].map((row) => Object.assign({ name: nameOf(item) }, row)) });
+
+    const ran = await run(['--json'], plan, {}, {
+      exitOf: (item) => (verdicts.has(nameOf(item)) ? 1 : 0), verdictOf, lostOf: (item) => nameOf(item) === 'e',
+      artifacts: [draws, stacks, draws, draws, draws, stacks, archive('linked.txt')],
+    });
 
     rmSync(drawn, { recursive: true, force: true });
 
@@ -1989,16 +2000,23 @@ Date.now = () => now() + skipped;
       const row = rows.find((each) => each.name === name);
 
       return {
-        name, exitCode: row?.exitCode, capture: row?.['capture'], natives: row?.['natives'], signal: row?.['signal'], peak: row?.['peak'],
+        capture: row?.['capture'], natives: row?.['natives'], signal: row?.['signal'], peak: row?.['peak'],
         artifacts: (row?.artifacts ?? []).map((path) => path.split('/').slice(-2).join('/')),
       };
     };
 
-    expect({ exit: ran.exit, j: judged('j'), k: judged('k'), problems: problems.filter((problem) => problem.includes('evidence')) }).toEqual({
+    expect({ exit: ran.exit, judges: Object.fromEntries(['j', 'k', 'm', 'n', 'p'].map((name) => [name, judged(name)])), problems: problems.filter((problem) => problem.includes('evidence')) }).toEqual({
       exit: 1, problems: [],
-      j: { name: 'j', exitCode: 1, capture: 'armed', natives: 'read', signal: '6', peak: 1770106880, artifacts: ['1-b/signalled.txt'] },
-      k: { name: 'k', exitCode: 1, capture: 'c said nothing of one', natives: undefined, signal: undefined, peak: undefined, artifacts: [] },
+      judges: {
+        j: { capture: 'armed', natives: 'read', signal: '6', peak: 1770106880, artifacts: ['1-b/signalled.txt'] },
+        k: { capture: 'c said nothing of one', natives: undefined, signal: undefined, peak: undefined, artifacts: [] },
+        m: { capture: 'armed', natives: 'unread', signal: '15', peak: 1770106880, artifacts: ['5-f/signalled.txt'] },
+        n: { capture: 'e ended lost', natives: undefined, signal: undefined, peak: undefined, artifacts: [] },
+        p: { capture: 'armed', natives: 'unread', signal: '6', peak: 1770106880, artifacts: [] },
+      },
     });
+    // Its evidence is printed where it was extracted, under the map task's directory.
+    expect(ran.stderr.split('\n').some((line) => /evidence: \S+\/1-b\/signalled\.txt$/u.test(line.trim()))).toBe(true);
   });
 
   // Dew's base/kernels, 2026-11-16: a judge's draws waited for the fleet past their job's deadline, never ran, and the

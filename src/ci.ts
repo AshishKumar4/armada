@@ -7,9 +7,9 @@
  * rows, and of the rows its tasks' deadlines cut short (`timedShort`), stored on the runner. Exits 0 when every planned
  * row ran once and passed, 1 when one was red, 2 when not graded.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import * as v from 'valibot';
 import { checkoutOf, CONFIG_FILE, environmentOf, parseConfig, type Config } from './config';
 import { git, manifestOf, packBase, packTo, resolveCommit, shallowOf } from './git';
@@ -184,6 +184,36 @@ function tailsOf(failed: readonly (readonly [string, Result<Json, string | null>
   }).slice(0, TAILS).join('\n');
 }
 
+/** Why a judge is red without judging, and its map tasks that did not pass (none where its second judgement still
+ *  asks for more). */
+interface Unjudged {
+  readonly why: string;
+  readonly failed: readonly number[];
+}
+
+/** A red row's evidence fields as Dew's tasks write them (natives.py's `Capture.evidence`, ci.py's rows), read off a
+ *  map task's row where they parse (`childEvidence`); a verdict's rows are otherwise read loose. */
+const RowEvidenceSchema = v.looseObject({
+  capture: v.optional(v.string()),
+  natives: v.optional(v.string()),
+  signal: v.optional(v.union([v.string(), v.number()])),
+  peak: v.optional(v.number()),
+});
+
+/** Whether `path` under a task's extracted directory `dir` is a regular file inside it: no link, none outside, and
+ *  none gone (ENOENT); any other failure to read it is thrown. */
+function keptFile(dir: string, path: string): boolean {
+  const full = join(dir, path);
+
+  try {
+    return lstatSync(full).isFile() && realpathSync(full).startsWith(`${realpathSync(dir)}${sep}`);
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return false;
+
+    throw cause;
+  }
+}
+
 /** What a judge's red row says of the evidence its map tasks that did not pass kept (`childEvidence`). */
 interface JudgeEvidence {
   readonly capture: string | undefined;
@@ -207,13 +237,13 @@ function keptOf(paths: readonly string[]): ReadonlySet<string> | null {
 function judgeRow(name: string, why: string, evidence: JudgeEvidence): VerdictRow {
   const row: VerdictRow = { name, exitCode: 1, seconds: 0, output: why };
 
-  if (evidence.capture !== undefined) row.capture = evidence.capture;
+  if (evidence.capture !== undefined) row['capture'] = evidence.capture;
 
-  if (evidence.natives !== undefined) row.natives = evidence.natives;
+  if (evidence.natives !== undefined) row['natives'] = evidence.natives;
 
-  if (evidence.signal !== undefined) row.signal = evidence.signal;
+  if (evidence.signal !== undefined) row['signal'] = evidence.signal;
 
-  if (evidence.peak !== undefined) row.peak = evidence.peak;
+  if (evidence.peak !== undefined) row['peak'] = evidence.peak;
 
   if (evidence.artifacts.length > 0) row.artifacts = [...evidence.artifacts];
 
@@ -1045,11 +1075,9 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
     return 'refused' in launched ? launched : { landed: (await Promise.all(launched.these.map(following))).flat() };
   };
 
-  // Why each judge whose map tasks did not all pass fails, by its plan index.
-  const unjudged = new Map<number, string>();
-  // The map tasks of each that did not pass, by the judge's plan index: its red row carries their evidence
-  // (`childEvidence`).
-  const unpassed = new Map<number, readonly number[]>();
+  // Why each judge whose map tasks did not all pass fails, and those of them that did not, by its plan index: its red
+  // row carries their evidence (`childEvidence`).
+  const unjudged = new Map<number, Unjudged>();
 
   /** The judges' part of a run, given the first wave's map tasks' jobs (`mapJobs`, each its results once it ends): each
    *  judge's judgements, its later map tasks between them where it asks for them; the results it landed, or why one of
@@ -1079,11 +1107,11 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
         const failed = mine(index).flatMap((map) => {
           const result = resultOf.get(map);
 
-          return result?.kind === 'ok' ? [] : [[nameOf(map), result] as const];
+          return result?.kind === 'ok' ? [] : [[map, result] as const];
         });
 
-        const said = failed.map(([name, result]) => `${name} ${result === undefined ? 'never ran' : exitWord(result)}`);
-        const tails = tailsOf(failed);
+        const said = failed.map(([map, result]) => `${nameOf(map)} ${result === undefined ? 'never ran' : exitWord(result)}`);
+        const tails = tailsOf(failed.map(([map, result]) => [nameOf(map), result] as const));
 
         // Map tasks that never ran for want of capacity (their job's deadline came while they waited for the fleet)
         // judged nothing: the run has no verdict, never a red judge for a test that never ran (Main, 2026-11-16: base
@@ -1095,10 +1123,7 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
           return { refused: stopped };
         }
 
-        if (failed.length > 0) {
-          unjudged.set(index, `its map tasks did not all pass: ${said.join(', ')}${tails === '' ? '' : `\n${tails}`}`);
-          unpassed.set(index, mine(index).filter((map) => resultOf.get(map)?.kind !== 'ok'));
-        }
+        if (failed.length > 0) unjudged.set(index, { why: `its map tasks did not all pass: ${said.join(', ')}${tails === '' ? '' : `\n${tails}`}`, failed: failed.map(([map]) => map) });
       }
 
       const read = (index: number) => mine(index).flatMap((map) => {
@@ -1177,7 +1202,7 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
     for (const index of asking) {
       const still = unjudged.has(index) ? [] : (verdicts.get(index) ?? []).filter((row) => row.more === true);
 
-      if (still.length > 0) unjudged.set(index, `its second judgement still asks for more, past its last map tasks: ${still.map(rowName).join(', ')}`);
+      if (still.length > 0) unjudged.set(index, { why: `its second judgement still asks for more, past its last map tasks: ${still.map(rowName).join(', ')}`, failed: [] });
     }
 
     return { landed: [...drawnLanded, ...landed, ...second.landed] };
@@ -1256,30 +1281,52 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
 
   if (first === undefined || status === undefined) throw new Error('a graded run has a task job');
 
-  /** What a judge's red row says of the evidence its map tasks that did not pass kept (`unpassed`), as their own red
-   *  rows say it, so its row is held to the evidence a red that does not repeat needs, which its map tasks kept and it
-   *  never ran to keep (Dew's train 1583, 2026-12-01: a map task's abort kept its whole output and native stacks, and
-   *  its judge's row, saying nothing of them, read as a capture never armed). `capture` "armed" where every such task's
-   *  red rows say so, else the first other word, or that one said none; `natives` "read" where each that names one says
-   *  so; the first `signal`; the most memory any held (`peak`); and each evidence file they name, by its path under RUNS, its run's directory there
-   *  (`evidenceDir`). Nothing where the judge's map tasks all passed. */
-  const childEvidence = (index: number): JudgeEvidence => {
-    const reds = (unpassed.get(index) ?? []).map((map) => [map, (verdicts.get(map) ?? []).filter((row) => row.exitCode !== 0 && row.more !== true)] as const);
-    const words = reds.flatMap(([map, rows]) => (rows.length === 0 ? [`${nameOf(map)} said nothing of one`] : rows.map((row) => row.capture ?? `${nameOf(map)} said nothing of one`)));
-    const natives = reds.flatMap(([, rows]) => rows.flatMap((row) => row.natives === undefined ? [] : [row.natives]));
-    const signal = reds.flatMap(([, rows]) => rows.flatMap((row) => row.signal === undefined ? [] : [String(row.signal)]))[0];
-    const peaks = reds.flatMap(([, rows]) => rows.flatMap((row) => row.peak === undefined ? [] : [row.peak]));
+  /** What a judge's red row says of the evidence its map tasks that did not pass kept (`Unjudged.failed`), as their
+   *  own red rows say it, so its row is held to the evidence a red that does not repeat needs, which its map tasks kept
+   *  and it never ran to keep (Dew's train 1583, 2026-12-01: a map task's abort kept its whole output and native
+   *  stacks, and its judge's row, saying nothing of them, read as a capture never armed). Each row's evidence is its
+   *  own: `capture` "armed" where every such task exited on its own (its runner's timeout, a loss or a cancel leaves
+   *  a verdict that predates its end) and every red row of each says so, else the first other word; `natives` "read"
+   *  where every row a signal ended, or that names its stacks, says so and names a file of its own its task kept (a
+   *  regular file inside its extracted directory, `keptFile`), else "unread"; the first `signal`; the most memory any
+   *  held (`peak`); and those files, by their paths under RUNS (`evidenceDir`). */
+  const childEvidence = (failed: readonly number[]): JudgeEvidence => {
+    const words: string[] = [];
+    const natives: string[] = [];
+    const signals: string[] = [];
+    const peaks: number[] = [];
+    const artifacts: string[] = [];
 
-    const artifacts = reds.flatMap(([map, rows]) => {
-      const held = kept.get(map);
+    for (const map of failed) {
+      const result = resultOf.get(map);
+      const name = nameOf(map);
+      const reds = (verdicts.get(map) ?? []).filter((row) => row.exitCode !== 0 && row.more !== true);
 
-      return held === undefined ? [] : rows.flatMap((row) => (row.artifacts ?? []).filter((path) => held.paths.has(path)).map((path) => relative(RUNS, join(held.dir, path))));
-    });
+      if (result?.kind !== 'error') words.push(`${name} ${result === undefined ? 'never ran' : `ended ${result.kind}`}`);
+      else if (reds.length === 0) words.push(`${name} said nothing of one`);
+
+      for (const row of reds) {
+        const parsed = v.safeParse(RowEvidenceSchema, row);
+        const said = parsed.success ? parsed.output : undefined;
+        const held = kept.get(map);
+        const own = held === undefined ? [] : (row.artifacts ?? []).filter((path) => held.paths.has(path) && keptFile(held.dir, path)).map((path) => relative(RUNS, join(held.dir, path)));
+
+        if (result?.kind === 'error') words.push(said?.capture ?? `${name} said nothing of one`);
+
+        if (said?.signal !== undefined || said?.natives !== undefined) natives.push(said.natives === 'read' && own.length > 0 ? 'read' : 'unread');
+
+        if (said?.signal !== undefined) signals.push(String(said.signal));
+
+        if (said?.peak !== undefined) peaks.push(said.peak);
+
+        artifacts.push(...own);
+      }
+    }
 
     return {
       capture: words.length > 0 && words.every((word) => word === 'armed') ? 'armed' : words.find((word) => word !== 'armed'),
       natives: natives.length === 0 ? undefined : nativesWord(natives),
-      signal,
+      signal: signals[0],
       peak: peaks.length === 0 ? undefined : Math.max(...peaks),
       artifacts: [...new Set(artifacts)],
     };
@@ -1290,9 +1337,9 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
   const answered = plan.include.flatMap((entry, index) => {
     if (maps.has(index)) return [];
     const name = nameOf(index);
-    const why = unjudged.get(index);
+    const why = unjudged.get(index)?.why;
     const result = results.find((each) => each.index === index);
-    const evidence = why === undefined ? undefined : childEvidence(index);
+    const evidence = why === undefined ? undefined : childEvidence(unjudged.get(index)?.failed ?? []);
 
     const rows: readonly VerdictRow[] | null = why === undefined || evidence === undefined
       ? rowsOf(result, name, config.task.verdict ? verdicts.get(index) ?? null : undefined)
@@ -1303,11 +1350,11 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
     return [{ index, answer: { name, entry, rows, artifacts } satisfies TaskAnswer }];
   });
 
-  /** Where a row's evidence files are, by its task's plan index: its run's directory; a red judge's, RUNS, under which
-   *  its map tasks' evidence is named (`childEvidence`). */
-  const evidenceDir = (index: number): string | undefined => kept.get(index)?.dir ?? (unjudged.has(index) ? RUNS : undefined);
+  /** Where a row's evidence files are, by its task's plan index: a red judge's, RUNS, under which its map tasks'
+   *  evidence is named (`childEvidence`), though an earlier judgement of it kept a directory; else its run's. */
+  const evidenceDir = (index: number): string | undefined => (unjudged.has(index) ? RUNS : kept.get(index)?.dir);
 
-  for (const [index, why] of unjudged) note(`${nameOf(index)}: RED: ${why}`);
+  for (const [index, { why }] of unjudged) note(`${nameOf(index)}: RED: ${why}`);
   const answers = answered.map(({ answer }) => answer);
   const graded = grade(answers);
   // `grade` keeps each answer's rows in order, one for one, so each row's evidence is its own task's directory.
