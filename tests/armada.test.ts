@@ -1956,6 +1956,48 @@ Date.now = () => now() + skipped;
     });
   });
 
+  // Dew's train 1583, 2026-12-01: a map task's abort kept its whole output and native stacks, and its judge's row, saying
+  // nothing of them, read as a capture never armed, so the red could not be published as one that does not repeat.
+  test('a judge whose map task failed carries the evidence that task kept: its capture, its stacks read, its files by their place', async () => {
+    const plan: Json = { include: [{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'j', after: ['a', 'b'] }, { name: 'k', after: ['c'] }] };
+    const nameOf = (item: Json) => v.parse(v.object({ name: v.string() }), item).name;
+    const drawn = mkdtempSync(join(tmpdir(), 'armada-draws-'));
+
+    writeFileSync(join(drawn, 'draws.json'), '[]');
+    const draws = Bun.spawnSync(['tar', '-czf', '-', '-C', drawn, 'draws.json']).stdout;
+
+    mkdirSync(join(drawn, 'stalls'));
+    writeFileSync(join(drawn, 'stalls', 'signalled.txt'), 'Fatal Python error: Aborted\n== native stacks\n');
+    const stacks = Bun.spawnSync(['tar', '-czf', '-', '-C', drawn, 'draws.json', 'stalls/signalled.txt']).stdout;
+
+    const verdictOf = (item: Json): Json => {
+      const name = nameOf(item);
+
+      if (name === 'b') return { rows: [{ name, exitCode: 1, output: 'Fatal Python error: Aborted', capture: 'armed', natives: 'read', signal: 6, artifacts: ['stalls/signalled.txt'] }] };
+
+      return { rows: [{ name, exitCode: name === 'c' ? 1 : 0, output: '' }] };
+    };
+
+    const ran = await run(['--json'], plan, {}, { exitOf: (item) => ['b', 'c'].includes(nameOf(item)) ? 1 : 0, verdictOf, artifacts: [draws, stacks, draws] });
+
+    rmSync(drawn, { recursive: true, force: true });
+
+    if (ran.stdout === '') throw new Error(`no verdict: ${ran.stderr.slice(-800)}`);
+    const Row = v.looseObject({ name: v.string(), exitCode: v.number(), artifacts: v.optional(v.array(v.string())) });
+    const { rows, problems } = v.parse(v.object({ rows: v.array(Row), problems: v.array(v.string()) }), JSON.parse(ran.stdout));
+    const judged = (name: string) => {
+      const { output: _output, seconds: _seconds, artifacts, ...rest } = rows.find((row) => row.name === name) ?? { name };
+
+      return { ...rest, artifacts: (artifacts ?? []).map((path) => path.split('/').slice(-3).join('/')) };
+    };
+
+    expect({ exit: ran.exit, j: judged('j'), k: judged('k'), problems: problems.filter((problem) => problem.includes('evidence')) }).toEqual({
+      exit: 1, problems: [],
+      j: { name: 'j', exitCode: 1, capture: 'armed', natives: 'read', signal: '6', artifacts: ['1-b/stalls/signalled.txt'] },
+      k: { name: 'k', exitCode: 1, capture: 'c said nothing of one', artifacts: [] },
+    });
+  });
+
   // Dew's base/kernels, 2026-11-16: a judge's draws waited for the fleet past their job's deadline, never ran, and the
   // judge went red for tests that never ran.
   test('a judge whose map tasks never ran for want of capacity leaves the run ungraded, never red', async () => {

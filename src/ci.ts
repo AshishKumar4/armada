@@ -9,7 +9,7 @@
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import * as v from 'valibot';
 import { checkoutOf, CONFIG_FILE, environmentOf, parseConfig, type Config } from './config';
 import { git, manifestOf, packBase, packTo, resolveCommit, shallowOf } from './git';
@@ -1011,6 +1011,9 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
 
   // Why each judge whose map tasks did not all pass fails, by its plan index.
   const unjudged = new Map<number, string>();
+  // The map tasks of each that did not pass, by the judge's plan index: its red row carries their evidence
+  // (`childEvidence`).
+  const unpassed = new Map<number, readonly number[]>();
 
   /** The judges' part of a run, given the first wave's map tasks' jobs (`mapJobs`, each its results once it ends): each
    *  judge's judgements, its later map tasks between them where it asks for them; the results it landed, or why one of
@@ -1056,7 +1059,10 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
           return { refused: stopped };
         }
 
-        if (failed.length > 0) unjudged.set(index, `its map tasks did not all pass: ${said.join(', ')}${tails === '' ? '' : `\n${tails}`}`);
+        if (failed.length > 0) {
+          unjudged.set(index, `its map tasks did not all pass: ${said.join(', ')}${tails === '' ? '' : `\n${tails}`}`);
+          unpassed.set(index, mine(index).filter((map) => resultOf.get(map)?.kind !== 'ok'));
+        }
       }
 
       const read = (index: number) => mine(index).flatMap((map) => {
@@ -1214,23 +1220,58 @@ async function runGraded(armada: Armada, target: string, { deadline, by, pool: b
 
   if (first === undefined || status === undefined) throw new Error('a graded run has a task job');
 
+  /** What a judge's red row says of the evidence its map tasks that did not pass kept (`unpassed`), as their own red
+   *  rows say it, so its row is held to the evidence a red that does not repeat needs, which its map tasks kept and it
+   *  never ran to keep (Dew's train 1583, 2026-12-01: a map task's abort kept its whole output and native stacks, and
+   *  its judge's row, saying nothing of them, read as a capture never armed). `capture` "armed" where every such task's
+   *  red rows say so, else the first other word, or that one said none; `natives` "read" where each that names one says
+   *  so; the first `signal`; and each evidence file they name, by its path under RUNS, its run's directory there
+   *  (`evidenceDir`). Nothing where the judge's map tasks all passed. */
+  const childEvidence = (index: number): { readonly fields: Record<string, string>; readonly artifacts: readonly string[] } => {
+    const maps = unpassed.get(index) ?? [];
+    const reds = maps.map((map) => [map, (verdicts.get(map) ?? []).filter((row) => row.exitCode !== 0 && row.more !== true)] as const);
+    const words = reds.flatMap(([map, rows]) => (rows.length === 0 ? [`${nameOf(map)} said nothing of one`] : rows.map((row) => typeof row['capture'] === 'string' ? row['capture'] : `${nameOf(map)} said nothing of one`)));
+    const natives = reds.flatMap(([, rows]) => rows.flatMap((row) => typeof row['natives'] === 'string' ? [row['natives']] : []));
+    const signal = reds.flatMap(([, rows]) => rows.flatMap((row) => typeof row['signal'] === 'string' || typeof row['signal'] === 'number' ? [String(row['signal'])] : []))[0];
+    const artifacts = reds.flatMap(([map, rows]) => {
+      const held = kept.get(map);
+
+      return held === undefined ? [] : rows.flatMap((row) => (row.artifacts ?? []).filter((path) => held.paths.has(path)).map((path) => relative(RUNS, join(held.dir, path))));
+    });
+    const capture = words.length > 0 && words.every((word) => word === 'armed') ? 'armed' : words.find((word) => word !== 'armed');
+
+    return {
+      fields: { ...(capture === undefined ? {} : { capture }), ...(natives.length === 0 ? {} : { natives: natives.every((word) => word === 'read') ? 'read' : 'unread' }), ...(signal === undefined ? {} : { signal }) },
+      artifacts: [...new Set(artifacts)],
+    };
+  };
+
   // Each task's answer but a map task's, which only its judge's answers for; a judge whose map tasks did not all pass
-  // answers red, saying which.
+  // answers red, saying which, with the evidence they kept (`childEvidence`).
   const answered = plan.include.flatMap((entry, index) => {
     if (maps.has(index)) return [];
     const name = nameOf(index);
     const why = unjudged.get(index);
     const result = results.find((each) => each.index === index);
-    const rows = why === undefined ? rowsOf(result, name, config.task.verdict ? verdicts.get(index) ?? null : undefined) : [{ name, exitCode: 1, seconds: 0, output: why }];
 
-    return [{ index, answer: { name, entry, rows, artifacts: kept.get(index)?.paths ?? null } satisfies TaskAnswer }];
+    const evidence = why === undefined ? undefined : childEvidence(index);
+    const rows: readonly VerdictRow[] | null = why === undefined || evidence === undefined
+      ? rowsOf(result, name, config.task.verdict ? verdicts.get(index) ?? null : undefined)
+      : [{ name, exitCode: 1, seconds: 0, output: why, ...evidence.fields, ...(evidence.artifacts.length === 0 ? {} : { artifacts: [...evidence.artifacts] }) }];
+    const artifacts = evidence === undefined ? kept.get(index)?.paths ?? null : evidence.artifacts.length === 0 ? null : new Set(evidence.artifacts);
+
+    return [{ index, answer: { name, entry, rows, artifacts } satisfies TaskAnswer }];
   });
+
+  /** Where a row's evidence files are, by its task's plan index: its run's directory; a red judge's, RUNS, under which
+   *  its map tasks' evidence is named (`childEvidence`). */
+  const evidenceDir = (index: number): string | undefined => kept.get(index)?.dir ?? (unjudged.has(index) ? RUNS : undefined);
 
   for (const [index, why] of unjudged) note(`${nameOf(index)}: RED: ${why}`);
   const answers = answered.map(({ answer }) => answer);
   const graded = grade(answers);
   // `grade` keeps each answer's rows in order, one for one, so each row's evidence is its own task's directory.
-  const dirs = answered.flatMap(({ index, answer }) => (answer.rows ?? []).map(() => kept.get(index)?.dir));
+  const dirs = answered.flatMap(({ index, answer }) => (answer.rows ?? []).map(() => evidenceDir(index)));
 
   const evidence = new Map(graded.rows.flatMap((row, at) => {
     const dir = dirs[at];
